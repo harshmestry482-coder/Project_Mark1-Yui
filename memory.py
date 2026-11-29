@@ -29,7 +29,9 @@ class Memory:
 
     def learn(self, text):
         """Keep facts from 'remember that ...' and 'my name is ...'."""
-        match = re.search(r"\bremember (?:that )?(.+)", text, re.I)
+        # Only a request counts, not sentences like "I can't remember that song"
+        match = re.match(r"\s*(?:(?:hey |ok |okay )?yui[,.!]? +)?(?:(?:can|could) you +)?"
+                         r"(?:please +)?remember (?:that )?(.+)", text, re.I)
         fact = match.group(1) if match and not text.strip().endswith("?") else None
         name = re.search(r"\bmy name is (\w+)", text, re.I)
         if not fact and name:

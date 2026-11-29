@@ -4,13 +4,14 @@ import threading
 
 import ollama
 
+import bus
 import config
 
 
 def detect_mood(text):
     lowered = text.lower()
     for mood, (words, *_) in config.MOODS.items():
-        if any(re.search(rf"\b{re.escape(word)}\b", lowered) for word in words):
+        if any(re.search(rf"\b{re.escape(word)}(?![\w'’])", lowered) for word in words):
             return mood
     return "neutral"
 
@@ -54,7 +55,7 @@ class Reply:
             self._say(waiting)
         except Exception as error:
             self.failed = True
-            print(f"\n(Couldn't reach the model: {error})")
+            bus.notice(f"Couldn't reach the model: {error}")
         finally:
             self.done.set()
 

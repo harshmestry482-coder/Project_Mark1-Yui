@@ -1,9 +1,10 @@
-"""Run this file to start Yui."""
+"""Yui's controller. Run app.py for the window, or this file for the terminal."""
 import queue
 import re
 import threading
 import time
 
+import bus
 import config
 from brain import Reply, detect_mood
 from memory import Memory
@@ -45,11 +46,13 @@ class Yui:
 
     def say_now(self, text):
         self.voice.new_turn()
+        bus.emit("reply_start")
         print(f"\n{config.AI_NAME}: ", end="", flush=True)
         self.voice.say(text)
 
     def handle(self, text):
         """Process what you said or typed. Returns False when it's time to exit."""
+        bus.emit("user", text=text)
         words = simplify(text)
         busy = self.speaking()
 
@@ -76,6 +79,7 @@ class Yui:
         self.memory.learn(text)
         self.memory.add("user", text)
         self.voice.new_turn()
+        bus.emit("reply_start")
         print(f"\n{config.AI_NAME}: ", end="", flush=True)
         self.reply = Reply(self.memory, detect_mood(text), note, self.voice)
         return True
@@ -90,8 +94,9 @@ def keyboard(events):
             return
 
 
-def main():
-    events = queue.Queue()
+def run(events, use_keyboard=True):
+    """Start Yui and handle events until you say bye."""
+    bus.state("loading")
     voice = Voice()
     yui = Yui(Memory(), voice)
 
@@ -101,41 +106,57 @@ def main():
             from ears import Ears
             ears = Ears(events, voice)
         except Exception as error:
-            print(f"(Microphone is off: {error})")
+            bus.notice(f"Microphone is off: {error}")
+    bus.emit("mic", available=ears is not None, on=ears is not None)
 
-    threading.Thread(target=keyboard, args=(events,), daemon=True).start()
+    if use_keyboard:
+        threading.Thread(target=keyboard, args=(events,), daemon=True).start()
     print(f"\n{config.AI_NAME} is ready. Type, or just talk. Say or type 'bye' to exit.")
 
+    hearing = False
     running = True
     while running:
+        if hearing:
+            bus.state("listening")
+        elif voice.playing:
+            bus.state("speaking")
+        else:
+            bus.state("thinking" if yui.speaking() else "idle")
         try:
-            kind, data = events.get(timeout=0.2)
+            kind, data = events.get(timeout=0.1)
         except queue.Empty:
             continue
         if kind == "speech_start":
+            hearing = True
             if yui.speaking():
                 voice.paused.set()  # pause while you talk
         elif kind == "noise":
+            hearing = False
             voice.paused.clear()
         elif kind == "speech":
+            hearing = False
+            bus.state("thinking")
             try:
                 text = ears.transcribe(data)
             except Exception as error:
-                print(f"\n(Couldn't understand audio: {error})")
+                bus.notice(f"Couldn't understand audio: {error}")
                 text = ""
             if text:
                 print(f"\nYou (voice): {text}")
                 running = yui.handle(text)
             else:
                 voice.paused.clear()
-        elif data:
+        elif kind == "mic" and ears:
+            ears.enabled = not ears.enabled
+            bus.emit("mic", available=True, on=ears.enabled)
+        elif kind == "typed" and data:
             running = yui.handle(data)
-        else:  # plain Enter stops her
+        elif kind == "typed":  # plain Enter or the stop button
             yui.finish_turn()
 
 
 if __name__ == "__main__":
     try:
-        main()
+        run(queue.Queue())
     except KeyboardInterrupt:
         print("\nBye!")

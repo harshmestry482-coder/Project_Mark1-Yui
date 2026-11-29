@@ -1,0 +1,188 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Yui</title>
+<style>
+  * { box-sizing: border-box; margin: 0; }
+  html, body { height: 100%; background: #050508; color: #d8f1ff; font: 15px "Segoe UI", sans-serif; overflow: hidden; }
+  body { display: flex; flex-direction: column; }
+  #stage { flex: 1; min-height: 0; position: relative; }
+  canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+  #status { position: absolute; top: 14px; width: 100%; text-align: center; color: #6fb9dd; letter-spacing: .2em; font-size: 12px; text-transform: uppercase; }
+  #log { height: 22vh; overflow-y: auto; width: min(720px, 100% - 32px); margin: 0 auto; }
+  #log p { margin: 6px 0; line-height: 1.45; text-align: center; }
+  #log .user { color: #6f8494; }
+  #log .notice { color: #ffb86b; font-size: 13px; }
+  form { display: flex; gap: 8px; width: min(720px, 100% - 32px); margin: 10px auto 18px; }
+  input, button { font: inherit; color: inherit; background: #0c131b; border: 1px solid #1e3a4d; border-radius: 22px; padding: 10px 16px; }
+  input { flex: 1; min-width: 0; }
+  button { cursor: pointer; }
+  button:hover, input:focus { border-color: #4cc3ff; outline: none; }
+  button:disabled { opacity: .4; cursor: default; }
+</style>
+</head>
+<body>
+<div id="stage"><canvas id="body" aria-label="Yui's neural body"></canvas><div id="status">connecting</div></div>
+<div id="log" aria-live="polite"></div>
+<form id="form" autocomplete="off">
+  <input id="text" placeholder="Type to Yui, or just talk" autofocus>
+  <button type="button" id="mic" disabled>Mic</button>
+  <button type="button" id="stop">Stop</button>
+  <button>Send</button>
+</form>
+<script>
+const $ = id => document.getElementById(id);
+const token = new URLSearchParams(location.search).get("token");
+let mood = "loading", level = 0, reply = null, name = "Yui";
+
+// ---------- talking to Python ----------
+function post(path, data = {}) {
+  fetch(path, { method: "POST", headers: { "X-Token": token }, body: JSON.stringify(data) })
+    .catch(() => line("notice", "Yui isn't running."));
+}
+function line(kind, text) {
+  const p = document.createElement("p");
+  p.className = kind; p.textContent = text;
+  $("log").append(p);
+  while ($("log").children.length > 60) $("log").firstChild.remove();
+  $("log").scrollTop = $("log").scrollHeight;
+  return p;
+}
+const source = new EventSource("/events?token=" + encodeURIComponent(token));
+source.onmessage = e => {
+  const m = JSON.parse(e.data);
+  if (m.type === "hello") { name = m.name; document.title = name; $("log").textContent = ""; reply = null; }
+  if (m.type === "state") { mood = m.name; $("status").textContent = m.name === "loading" ? "waking up" : m.name; }
+  if (m.type === "level") level = Math.min(1, m.value * 7);
+  if (m.type === "user") line("user", m.text);
+  if (m.type === "reply_start") reply = null;
+  if (m.type === "sentence") {
+    if (!reply) reply = line("yui", "");
+    reply.textContent += m.text + " "; $("log").scrollTop = $("log").scrollHeight;
+  }
+  if (m.type === "notice") line("notice", m.text);
+  if (m.type === "mic") { $("mic").disabled = !m.available; $("mic").textContent = m.on ? "Mic on" : "Mic off"; }
+  if (m.type === "closed") { source.close(); window.close(); $("status").textContent = "asleep"; mood = "loading"; }
+};
+source.onerror = () => { $("status").textContent = "disconnected"; mood = "loading"; level = 0; };
+$("form").onsubmit = e => {
+  e.preventDefault();
+  const text = $("text").value.trim();
+  if (text) post("/send", { text });
+  $("text").value = "";
+};
+$("stop").onclick = () => post("/stop");
+$("mic").onclick = () => post("/mic");
+addEventListener("keydown", e => { if (e.key === "Escape") post("/stop"); });
+
+// ---------- the neural body ----------
+const NODES = 1400;          // more = denser, but uses more CPU
+const canvas = $("body"), ctx = canvas.getContext("2d");
+// How each state looks: spin speed, breathing speed, depth of movement, signals, brightness
+const LOOKS = {
+  loading:   { spin: .05, breath: .7, wave: .03,  fire: 2,  glow: .45 },
+  idle:      { spin: .09, breath: 1.1, wave: .05, fire: 6,  glow: .75 },
+  listening: { spin: .05, breath: 1.8, wave: .06, fire: 18, glow: 1.05 },
+  thinking:  { spin: .35, breath: 2.4, wave: .11, fire: 70, glow: 1 },
+  speaking:  { spin: .15, breath: 1.5, wave: .07, fire: 30, glow: 1.1 },
+};
+const look = { ...LOOKS.loading };
+
+const nodes = [];
+while (nodes.length < NODES) {
+  const y = Math.random() * 2 - 1, a = Math.random() * Math.PI * 2, r = Math.sqrt(1 - y * y);
+  const x = r * Math.cos(a), z = r * Math.sin(a);
+  // clumps and holes, so it looks organic
+  const clump = Math.sin(4 * x + 1) + Math.sin(5 * y + 2) + Math.sin(4.5 * z) + Math.sin(7 * (x - z));
+  if (Math.random() > .22 + Math.max(0, clump) * .5) continue;
+  const depth = .94 + Math.random() * .09;
+  nodes.push({ x: x * depth, y: y * depth, z: z * depth, seed: Math.random() * 6.28 });
+}
+const edges = [], near = nodes.map(() => []);
+nodes.forEach((n, i) => {
+  nodes.map((m, j) => [j, (n.x - m.x) ** 2 + (n.y - m.y) ** 2 + (n.z - m.z) ** 2])
+    .filter(([j, d]) => j !== i && d < .08).sort((a, b) => a[1] - b[1]).slice(0, 7)
+    .forEach(([j]) => { if (!near[i].includes(j)) { near[i].push(j); near[j].push(i); edges.push([i, j]); } });
+});
+
+let signals = [], angle = 0, breath = 0, flow = 0, voiceSize = 0, last = 0, owed = 0;
+function resize() {
+  const dpr = Math.min(devicePixelRatio || 1, 1.5);
+  canvas.width = canvas.clientWidth * dpr; canvas.height = canvas.clientHeight * dpr;
+}
+new ResizeObserver(resize).observe(canvas);
+
+function draw(now) {
+  requestAnimationFrame(draw);
+  if (now - last < 32) return;                   // about 30 frames per second saves CPU
+  const dt = Math.min(.1, (now - last) / 1000); last = now;
+  const target = LOOKS[mood] || LOOKS.idle;
+  for (const k in look) look[k] += (target[k] - look[k]) * Math.min(1, dt * 3);
+  angle += look.spin * dt; breath += look.breath * dt; flow += dt * (.5 + look.spin * 3);
+  voiceSize += (level - voiceSize) * Math.min(1, dt * 14); level *= Math.exp(-dt * 3);
+
+  const w = canvas.width, h = canvas.height;
+  const size = Math.min(w, h) * .36 * (1 + .035 * Math.sin(breath) + .12 * voiceSize);
+  const cos = Math.cos(angle), sin = Math.sin(angle), tc = Math.cos(.35), ts = Math.sin(.35);
+  const points = nodes.map(n => {
+    const ripple = 1 + look.wave * Math.sin(3 * n.x + flow * 1.7) * Math.sin(3 * n.y - flow * 1.3)
+      + look.wave * .7 * Math.sin(4 * n.z + flow * 2.1) + voiceSize * .09 * Math.sin(n.seed * 3 + flow * 9);
+    const x = (n.x * cos + n.z * sin) * ripple, z0 = (n.z * cos - n.x * sin) * ripple, y0 = n.y * ripple;
+    const y = y0 * tc - z0 * ts, z = y0 * ts + z0 * tc, p = 3.4 / (3.4 - z);
+    return { x: w / 2 + x * size * p, y: h / 2 + y * size * p, z, p };
+  });
+
+  ctx.globalCompositeOperation = "source-over";
+  ctx.clearRect(0, 0, w, h);
+  const halo = ctx.createRadialGradient(w / 2, h / 2, 0, w / 2, h / 2, size * 1.5);
+  halo.addColorStop(0, `rgba(30,110,170,${.07 * look.glow + .12 * voiceSize})`);
+  halo.addColorStop(1, "rgba(30,110,170,0)");
+  ctx.fillStyle = halo; ctx.fillRect(0, 0, w, h);
+  ctx.globalCompositeOperation = "lighter";
+
+  const layers = [new Path2D(), new Path2D(), new Path2D(), new Path2D()];
+  for (const [i, j] of edges) {
+    const a = points[i], b = points[j];
+    const k = Math.max(0, Math.min(3, Math.floor(((a.z + b.z) / 2 + 1.2) / .6)));
+    layers[k].moveTo(a.x, a.y); layers[k].lineTo(b.x, b.y);
+  }
+  ctx.lineWidth = Math.max(.6, size / 520);
+  layers.forEach((path, k) => {
+    ctx.strokeStyle = `rgba(70,165,220,${(.08 + k * .085) * look.glow})`; ctx.stroke(path);
+  });
+  points.forEach((q, i) => {
+    const twinkle = .65 + .35 * Math.sin(nodes[i].seed + breath * 2);
+    ctx.fillStyle = `rgba(130,215,255,${Math.min(1, (.3 + (q.z + 1.2) * .38) * twinkle * look.glow)})`;
+    const d = Math.max(1, size / 165 * q.p * (nodes[i].seed > 6 ? 2.2 : 1));
+    ctx.fillRect(q.x - d / 2, q.y - d / 2, d, d);
+  });
+
+  // signals travelling between neurons
+  owed += look.fire * dt;
+  while (owed >= 1) {
+    owed--;
+    const from = Math.floor(Math.random() * NODES);
+    if (near[from].length) signals.push({ from, to: near[from][0], t: 0, hops: 5 });
+  }
+  signals = signals.filter(s => {
+    s.t += dt * 4;
+    if (s.t >= 1) {
+      const next = near[s.to].filter(j => j !== s.from);
+      if (--s.hops <= 0 || !next.length) return false;
+      s.from = s.to; s.to = next[Math.floor(Math.random() * next.length)]; s.t = 0;
+    }
+    const a = points[s.from], b = points[s.to];
+    const x = a.x + (b.x - a.x) * s.t, y = a.y + (b.y - a.y) * s.t;
+    ctx.strokeStyle = "rgba(150,225,255,.55)";
+    ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(x, y); ctx.stroke();
+    ctx.fillStyle = "rgba(225,248,255,.95)";
+    ctx.beginPath(); ctx.arc(x, y, Math.max(1.2, size / 160), 0, 6.29); ctx.fill();
+    return true;
+  });
+}
+requestAnimationFrame(draw);
+</script>
+</body>
+</html>

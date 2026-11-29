@@ -8,6 +8,7 @@ import numpy as np
 import sounddevice as sd
 from kokoro_onnx import Kokoro
 
+import bus
 import config
 
 URL = "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/"
@@ -34,6 +35,7 @@ class Voice:
         self.spoken = []             # sentences she has started saying
         self.pending = 0
         self.quiet_since = 0.0
+        self.playing = False         # True while sound is coming out
         self.lock = threading.Lock()
         self.texts, self.audio = queue.Queue(), queue.Queue()
         threading.Thread(target=self._prepare, daemon=True).start()
@@ -76,7 +78,7 @@ class Voice:
                 silence = np.zeros(int(rate * pause), dtype=np.float32)
                 samples = np.concatenate([samples.astype(np.float32), silence])
             except Exception as error:
-                print(f"\n(Voice failed: {error})")
+                bus.notice(f"Voice failed: {error}")
                 samples, rate = None, 0
             self.audio.put((ticket, text, samples, rate))
 
@@ -89,15 +91,19 @@ class Voice:
                     continue
                 self.spoken.append(text)
                 print(text, end=" ", flush=True)
+                bus.emit("sentence", text=text)
                 if samples is not None:
                     self._output(ticket, samples, rate)
             except Exception as error:
-                print(f"\n(Couldn't play audio: {error})")
+                bus.notice(f"Couldn't play audio: {error}")
             finally:
+                self.playing = False
+                bus.emit("level", value=0)
                 self._finished_one()
 
     def _wait_while_paused(self, ticket):
         while self.paused.is_set() and ticket == self.ticket:
+            self.playing = False
             time.sleep(0.05)
 
     def _output(self, ticket, samples, rate):
@@ -107,4 +113,7 @@ class Voice:
                 self._wait_while_paused(ticket)
                 if ticket != self.ticket:
                     return
-                stream.write(samples[start:start + block].reshape(-1, 1))
+                piece = samples[start:start + block]
+                self.playing = True
+                bus.emit("level", value=float(np.sqrt(np.mean(piece ** 2))))  # moves her body
+                stream.write(piece.reshape(-1, 1))

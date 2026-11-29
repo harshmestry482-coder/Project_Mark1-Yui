@@ -8,6 +8,7 @@ import numpy as np
 import sounddevice as sd
 from faster_whisper import WhisperModel
 
+import bus
 import config
 
 RATE = 16000
@@ -17,6 +18,7 @@ BLOCK = 480  # 30 ms
 class Ears:
     def __init__(self, events, voice):
         self.events, self.voice = events, voice
+        self.enabled = True  # the mic button in the app changes this
         print("Loading ears (downloads once the first time)...")
         self.model = WhisperModel(config.WHISPER_MODEL, device="cpu", compute_type="int8")
         self.blocks = queue.Queue()
@@ -47,6 +49,12 @@ class Ears:
         speech, quiet = [], 0
         while True:
             block = self.blocks.get()
+            if not self.enabled:
+                if speech:
+                    self.events.put(("noise", None))
+                before.clear(), recent.clear()
+                speech, quiet = [], 0
+                continue
             # Never drop a sentence you've already started (she is paused then)
             if not speech and self._muted():
                 before.clear(), recent.clear()
@@ -60,6 +68,7 @@ class Ears:
                     self.events.put(("speech_start", None))
                 continue
             speech.append(block)
+            bus.emit("level", value=self._level(block))
             quiet = 0 if loud else quiet + 1
             seconds = len(speech) * BLOCK / RATE
             if quiet * BLOCK / RATE >= config.END_SILENCE or seconds >= 15:
