@@ -4,8 +4,8 @@ import time
 import config
 from voice import Voice
 
-CHOICES = ["en-US-AvaMultilingualNeural", "en-US-EmmaMultilingualNeural",
-           "en-US-AnaNeural", "en-IN-NeerjaExpressiveNeural", "en-GB-SoniaNeural"]
+CHOICES = ["en-IN-NeerjaExpressiveNeural", "en-IN-NeerjaNeural",
+           "en-US-AvaMultilingualNeural", "en-US-EmmaMultilingualNeural", "en-GB-SoniaNeural"]
 LINE = "Oh, nice! You finally got it working. So, what are we building next?"
 
 

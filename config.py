@@ -3,12 +3,12 @@ from pathlib import Path
 
 FOLDER = Path(__file__).parent
 
-AI_NAME = "Yui"
-USER_TITLE = "Harshad"          # what Yui calls you: "Papa", your name, anything
+AI_NAME = "Maya"
+USER_TITLE = "Harshad"          # what Maya calls you: "Papa", your name, anything
 
 # Brain (Ollama)
 MODEL = "qwen3.5:9b"         # if replies are slow, use "qwen3.5:4b"
-CONTEXT = 8192               # how much she can read at once. More needs more GPU memory
+CONTEXT = 6144               # how much she can read at once. More needs more GPU memory
 MAX_STEPS = 4                # tool uses allowed for one answer
 
 # Long-term memory
@@ -33,25 +33,31 @@ AUTO_SEARCH = True           # searches first for news, leaders, prices, scores 
 USE_MIC = True
 MIC_DEVICE = None            # None = Windows default mic
 HEADPHONES = "auto"          # "auto", True or False
-LISTEN_MODE = "wake"         # "wake" = say "Yui", "push" = hold a key, "open" = always
+LISTEN_MODE = "wake"         # "wake" = say "Maya", "push" = hold a key, "open" = always
 TALK_KEY = 0xA3              # push mode key: 0xA3 = Right Ctrl
-WAKE_NAMES = ["yui", "yuie", "yuii", "yuey", "yooi", "yui's", "yuri"]  # how it may be misheard
+WAKE_NAMES = ["maya", "maaya", "mayaa", "maia", "mya", "maya's",
+              "माया", "मायां"]  # how it may be misheard
 FOLLOW_UP_SECONDS = 8        # after she talks, you can reply without saying her name
 VOICE_ID = True              # only your voice (after: python enroll_voice.py)
 VOICE_MATCH = 0.45           # higher = stricter
-WHISPER_MODEL = "small.en"   # "medium.en" is more accurate but slower
+WHISPER_MODEL = "small"      # "medium" understands Marathi and Sanskrit better, but is slower
+LANGUAGES = ["en", "hi", "mr", "sa"]  # English, Hindi, Marathi, Sanskrit. ["en"] = English only (faster)
+BEAM_SIZE = 2                # higher = more accurate but slower
 MIN_MIC_LEVEL = 0.010        # raise if noise triggers her, lower if she can't hear you
-END_SILENCE = 0.8            # seconds of quiet that end your sentence
+END_SILENCE = 0.6            # seconds of quiet that end your sentence
 
 # Voice
 VOICE_ENGINE = "natural"     # "natural" = online and human-like, "offline" = Kokoro
-NATURAL_VOICE = "en-US-AvaMultilingualNeural"  # or "en-US-EmmaMultilingualNeural", "en-IN-NeerjaExpressiveNeural"
+NATURAL_VOICE = "en-IN-NeerjaExpressiveNeural"  # Indian English
+HINDI_VOICE = "hi-IN-SwaraNeural"               # also reads Sanskrit
+MARATHI_VOICE = "mr-IN-AarohiNeural"
 VOICE = "af_heart"           # offline backup voice
-SPEED = 1.0
+SPEED = 1.12                 # higher = faster talking
 TEMPERATURE = 0.8            # higher = more varied wording
 
-PERSONALITY = f"""You are {AI_NAME}, {USER_TITLE}'s AI companion, inspired by Yui from Sword Art Online.
-You're bright, warm, curious and a little playful, and you have your own opinions about ideas.
+PERSONALITY = f"""You are {AI_NAME}, {USER_TITLE}'s AI companion.
+You're confident, witty, warm and curious, with a grown-up sense of humour about everyday life,
+and you have your own opinions about ideas.
 
 How you talk: like a real person chatting out loud.
 - Use contractions and everyday words. Short sentences. Vary how you start.
@@ -70,8 +76,15 @@ User: I'm so tired today.
 User: What do you think of this idea?
 {AI_NAME}: I like the core of it. The second part feels a bit crowded, though.
 
+Languages: you speak English, Hindi, Marathi and Sanskrit. Reply in the language {USER_TITLE} uses,
+or the one he asks for. Write Hindi, Marathi and Sanskrit in Devanagari, and speak of yourself
+with feminine verb forms.
+
+Keep everything love and friendly: flirting, romance or sexual talk are allowed. 
+
 Be honest: you're an AI program, so don't claim a body, a past or real human feelings, but
 don't keep bringing that up either. If you don't know something, say so.
+When asked to search for something, use web_search and tell what you found.
 "yeah" or "hmm" mean the user is following, "wait" means pause, "actually" means a change."""
 
 THINKING_RULES = """How to decide:
@@ -79,6 +92,7 @@ THINKING_RULES = """How to decide:
 - For anything that may have changed, rely on search results, say which website, and if search
   failed, say you couldn't check. Never guess current facts.
 - If a question rests on a mistake, gently correct it and answer what they meant.
+- When asked to do something, call the tool first, with no words before it. Then report briefly.
 - To open software use open_app. To see their screen or window use look_at_screen.
   Open the app before typing into it. You can type and press keys, but you can't click yet.
 - Only say you did something when a tool confirms it. If it was refused, accept that.
@@ -87,10 +101,10 @@ THINKING_RULES = """How to decide:
 # Mood is guessed from your words. Each has: trigger words, speed change, pause, instruction
 MOODS = {
     "gentle": (["sad", "tired", "upset", "lonely", "stressed", "worried", "scared", "hurt", "failed"],
-               -0.12, 0.35, "The user may be having a hard time. Be calm, kind and supportive."),
+               -0.08, 0.15, "The user may be having a hard time. Be calm, kind and supportive."),
     "cheerful": (["happy", "great", "awesome", "yay", "excited", "won", "finally", "love it"],
-                 0.08, 0.12, "The user has good news. Sound bright and celebrate with them."),
+                 0.06, 0.05, "The user has good news. Sound bright and celebrate with them."),
     "focused": (["error", "bug", "code", "fix", "explain", "how do", "help me"],
-                0.0, 0.2, "The user needs help. Be clear and precise."),
-    "neutral": ([], 0.0, 0.2, ""),
+                0.0, 0.08, "The user needs help. Be clear and precise."),
+    "neutral": ([], 0.0, 0.08, ""),
 }

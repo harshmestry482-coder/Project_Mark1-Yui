@@ -4,8 +4,12 @@ import re
 import threading
 import time
 
+import ollama
+
 import bus
+import commands
 import config
+import pc
 from approval import NO, YES, Approval
 from brain import Reply, detect_mood
 from gate import Gate
@@ -13,7 +17,7 @@ from learning import Learner
 from memory import Memory
 from voice import Voice
 
-BACKCHANNELS = {"yeah", "yes", "yep", "hmm", "hm", "mm", "mhm", "mm hmm", "uh huh",
+BACKCHANNELS = {"yeah", "yes", "yep", "hmm", "hm", "mm", "mhm", "hm hmm", "uh huh",
                 "ok", "okay", "right", "i see", "oh", "cool", "nice"}
 STOP_WORDS = {"wait", "stop", "hold on", "pause", "wait wait", "one second", "quiet"}
 SMALL_WORDS = {"minimize", "minimise", "go small", "float", "get small"}
@@ -22,7 +26,7 @@ EXIT_WORDS = {"bye", "exit", "quit", "goodbye", "bye bye"}
 
 
 def simplify(text):
-    return " ".join(re.sub(r"[^a-z' ]", " ", text.lower()).split())
+    return " ".join(re.sub(r"[^a-z'ऀ-ॣ ]", " ", text.lower()).split())
 
 
 class Yui:
@@ -58,6 +62,27 @@ class Yui:
         bus.emit("reply_start")
         print(f"\n{config.AI_NAME}: ", end="", flush=True)
         self.voice.say(text)
+
+    def open_now(self, text):
+        """Opens an app you asked for right away. False means the AI model should handle it."""
+        wanted = commands.app_to_open(text)
+        if not wanted:
+            return False
+        try:
+            name, app_id = pc.find_app(wanted)
+            if not name:
+                return False
+            if config.MINIMIZE_AFTER_OPEN:
+                bus.emit("window", mode="mini")
+            pc.launch(app_id)
+            reply = f"Opening {name}."
+        except Exception as error:
+            bus.notice(f"Couldn't open the app: {error}")
+            reply = "Sorry, I couldn't open that."
+        self.memory.add("user", text)
+        self.memory.add("assistant", reply)
+        self.say_now(reply)
+        return True
 
     def handle(self, text):
         """Process what you said or typed. Returns False when it's time to exit."""
@@ -106,6 +131,9 @@ class Yui:
             self.say_now("This erases all my memories. Say yes to confirm.")
             return True
 
+        if self.open_now(text):
+            return True
+
         previous = self.memory.history
         self.memory.learn(text)
         self.memory.add("user", text)
@@ -126,12 +154,26 @@ def keyboard(events):
             return
 
 
+def warm_up():
+    """Loads the model and your app list early, so the first answer isn't slow."""
+    try:
+        ollama.chat(model=config.MODEL, messages=[], keep_alive="30m", options={"num_ctx": config.CONTEXT})
+    except Exception as error:
+        print(f"(Model warm-up failed: {error})")
+    try:
+        print(f"({len(pc.installed_apps())} apps found on this PC)")
+    except Exception as error:
+        print(f"(Couldn't list your apps: {error})")
+
+
 def run(events, use_keyboard=True):
     """Start Yui and handle events until you say bye."""
     bus.state("loading")
     voice = Voice()
     yui = Yui(Memory(), voice)
     gate, started = Gate(), 0.0
+
+    threading.Thread(target=warm_up, daemon=True).start()
 
     ears = None
     if config.USE_MIC:
@@ -171,11 +213,13 @@ def run(events, use_keyboard=True):
         elif kind == "speech":
             hearing = False
             bus.state("thinking")
+            began = time.time()
             try:
                 text = ears.understand(data)
             except Exception as error:
                 bus.notice(f"Couldn't understand audio: {error}")
                 text = ""
+            print(f"\n(Understood your voice in {time.time() - began:.1f}s)")
             if text:
                 urgent = yui.approval.pending or yui.erase_asked or (
                     yui.speaking() and simplify(text) in STOP_WORDS)

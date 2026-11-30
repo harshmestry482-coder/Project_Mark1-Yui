@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Yui</title>
+<title>Maya</title>
 <style>
   * { box-sizing: border-box; margin: 0; }
   html, body { height: 100%; background: #050508; color: #d8f1ff; font: 15px "Segoe UI", sans-serif; overflow: hidden; }
@@ -46,12 +46,12 @@
 </style>
 </head>
 <body>
-<div id="stage"><canvas id="body" aria-label="Yui's neural body"></canvas><div id="status">connecting</div><div id="hint">Right-drag to rotate · Scroll to zoom · Double-click to reset</div></div>
+<div id="stage"><canvas id="body" aria-label="Neural body"></canvas><div id="status">connecting</div><div id="hint">Right-drag to rotate · Scroll to zoom · Double-click to reset</div></div>
 <div id="log" aria-live="polite"></div>
 <div id="confirm" hidden><span id="question"></span><button id="allow" type="button">Allow</button><button id="deny" type="button">Deny</button><span id="detail"></span></div>
 <div id="mini"><button id="miniMic" type="button">Mic</button><button id="expand" type="button">Expand</button><button id="miniStop" type="button">Stop</button></div>
 <form id="form" autocomplete="off">
-  <input id="text" placeholder="Type to Yui, or just talk" autofocus>
+  <input id="text" placeholder="Type, or just talk" autofocus>
   <button type="button" id="mic" disabled>Mic</button>
   <button type="button" id="stop">Stop</button>
   <button>Send</button>
@@ -59,14 +59,14 @@
 <script>
 const $ = id => document.getElementById(id);
 const token = new URLSearchParams(location.search).get("token");
-let mood = "loading", level = 0, reply = null, name = "Yui";
+let mood = "loading", level = 0, reply = null, name = "Maya";
 const MINI = new URLSearchParams(location.search).has("mini");
 if (MINI) { document.documentElement.classList.add("mini"); document.body.classList.add("mini"); }
 
 // ---------- talking to Python ----------
 function post(path, data = {}) {
   fetch(path, { method: "POST", headers: { "X-Token": token }, body: JSON.stringify(data) })
-    .catch(() => line("notice", "Yui isn't running."));
+    .catch(() => line("notice", `${name} isn't running.`));
 }
 function line(kind, text) {
   const p = document.createElement("p");
@@ -85,7 +85,7 @@ function caption(p) {  // the floating body shows only the newest line, then hid
 const source = new EventSource("/events?token=" + encodeURIComponent(token));
 source.onmessage = e => {
   const m = JSON.parse(e.data);
-  if (m.type === "hello") { $("confirm").hidden = true; name = m.name; document.title = name; $("log").textContent = ""; reply = null; }
+  if (m.type === "hello") { $("confirm").hidden = true; name = m.name; document.title = name; $("text").placeholder = `Type to ${name}, or just talk`; $("log").textContent = ""; reply = null; }
   if (m.type === "state") { mood = m.name; $("status").textContent = m.name === "loading" ? "waking up" : m.name; }
   if (m.type === "level") level = Math.min(1, m.value * 7);
   if (m.type === "user") line("user", m.text);

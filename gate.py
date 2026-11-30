@@ -18,7 +18,7 @@ class Gate:
         if config.LISTEN_MODE != "wake":
             return text
         names = "|".join(re.escape(n) for n in sorted(config.WAKE_NAMES, key=len, reverse=True))
-        at_start = re.match(rf"\W*(?:(?:hey|hi|hello|okay|ok)\W+)?(?:{names})\b\W*", text, re.I)
+        at_start = re.match(rf"\W*(?:(?:hey|hi|hello|okay|ok|अरे|हे)\W+)?(?:{names})(?![\wऀ-ॿ])\W*", text, re.I)
         if at_start:
             return text[at_start.end():].strip()
         if re.search(rf",\W*(?:{names})\W*$", text, re.I):

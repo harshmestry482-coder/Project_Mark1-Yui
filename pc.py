@@ -7,7 +7,7 @@ import os
 import re
 import subprocess
 from ctypes import wintypes
-from pathlib import PureWindowsPath
+from pathlib import Path, PureWindowsPath
 
 import config
 
@@ -33,15 +33,42 @@ def installed_apps():
     global _apps
     if _apps is None:
         need_windows()
-        command = ("[Console]::OutputEncoding=[Text.Encoding]::UTF8; "
-                   "Get-StartApps | ConvertTo-Json -Compress")
-        result = subprocess.run(["powershell", "-NoProfile", "-Command", command], capture_output=True,
-                                encoding="utf-8", timeout=30, check=True, creationflags=0x08000000)
-        items = json.loads(result.stdout)
-        items = items if isinstance(items, list) else [items]
-        _apps = {i["Name"]: i["AppID"] for i in items
-                 if not re.search(r"uninstall|readme|documentation", i["Name"], re.I)}
+        found = shortcuts()
+        try:
+            found.update(start_menu())
+        except Exception as error:
+            if not found:
+                raise
+            print(f"(Start menu list failed, using shortcuts only: {error})")
+        _apps = {name: target for name, target in found.items()
+                 if not re.search(r"uninstall|readme|documentation", name, re.I)}
     return _apps
+
+
+def shortcuts():
+    """Shortcuts on your desktop and Start menu (many games are only there)."""
+    places = [(os.environ.get("APPDATA"), "Microsoft/Windows/Start Menu"),
+              (os.environ.get("PROGRAMDATA"), "Microsoft/Windows/Start Menu"),
+              (os.environ.get("USERPROFILE"), "Desktop"), (os.environ.get("OneDrive"), "Desktop"),
+              (os.environ.get("PUBLIC"), "Desktop")]
+    found = {}
+    for base, rest in places:
+        if base:
+            folder = Path(base, rest)
+            for file in (folder.glob("*") if rest == "Desktop" else folder.rglob("*")):
+                if file.suffix.lower() in (".lnk", ".url"):
+                    found[file.stem] = str(file)
+    return found
+
+
+def start_menu():
+    command = ("[Console]::OutputEncoding=[Text.Encoding]::UTF8; "
+               "Get-StartApps | ConvertTo-Json -Compress")
+    result = subprocess.run(["powershell", "-NoProfile", "-Command", command], capture_output=True,
+                            encoding="utf-8", timeout=30, check=True, creationflags=0x08000000)
+    items = json.loads(result.stdout)
+    items = items if isinstance(items, list) else [items]
+    return {i["Name"]: i["AppID"] for i in items}
 
 
 def find_app(wanted):
@@ -64,7 +91,10 @@ def find_app(wanted):
 
 def launch(app_id):
     need_windows()
-    subprocess.Popen(["explorer.exe", "shell:AppsFolder\\" + app_id])
+    if app_id.lower().endswith((".lnk", ".url")):
+        os.startfile(app_id)  # a shortcut file
+    else:
+        subprocess.Popen(["explorer.exe", "shell:AppsFolder\\" + app_id])
 
 
 def active_window():

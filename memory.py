@@ -143,7 +143,8 @@ class Memory:
     def learn(self, text):
         """Keep facts from 'remember that ...' and 'my name is ...' exactly as you said them."""
         # Only a request counts, not sentences like "I can't remember that song"
-        match = re.match(r"\s*(?:(?:hey |ok |okay )?yui[,.!]? +)?(?:(?:can|could) you +)?"
+        name = re.escape(config.AI_NAME)
+        match = re.match(rf"\s*(?:(?:hey |ok |okay )?{name}[,.!]? +)?(?:(?:can|could) you +)?"
                          r"(?:please +)?remember (?:that )?(.+)", text, re.I)
         fact = match.group(1) if match and not text.strip().endswith("?") else None
         name = re.search(r"\bmy name is (\w+)", text, re.I)

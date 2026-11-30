@@ -1,4 +1,4 @@
-"""Teaches Yui your voice. Close Yui first. Run once with each mic: python enroll_voice.py
+"""Teaches her your voice. Close her first. Run once with each mic: python enroll_voice.py
 To start again: python enroll_voice.py reset"""
 import sys
 
@@ -9,10 +9,10 @@ import config
 from speaker import VoiceID, profile_file
 
 SENTENCES = [
-    "Hey Yui, can you help me with my game today?",
+    f"Hey {config.AI_NAME}, can you help me with my game today?",
     "Open the calculator and then check the latest news.",
     "I am working on a new mechanic and it is almost finished.",
-    "What do you think we should do next, Yui?",
+    f"What do you think we should do next, {config.AI_NAME}?",
     "Please remember this, because I will ask you about it later.",
 ]
 

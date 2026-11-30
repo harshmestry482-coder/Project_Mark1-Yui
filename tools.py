@@ -166,7 +166,7 @@ class Toolbox:
         bus.emit("activity", text=f"opening {found}")
         pc.launch(app_id)
         self._shrink()
-        time.sleep(2.5)  # give it time to appear
+        time.sleep(1.0)  # give it time to appear
         return f"Opened {found}."
 
     def _shrink(self):

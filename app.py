@@ -168,7 +168,7 @@ def run_yui():
         os._exit(0)
     except Exception as error:
         traceback.print_exc()
-        bus.notice(f"Yui couldn't start: {error}")
+        bus.notice(f"{config.AI_NAME} couldn't start: {error}")
 
 
 def open_window(url):
@@ -187,11 +187,11 @@ def main():
     try:
         server = Server(("127.0.0.1", PORT), Handler)
     except OSError:
-        message = "Yui is already running (or port 8765 is busy)."
+        message = f"{config.AI_NAME} is already running (or port 8765 is busy)."
         print(message)
         if os.name == "nt":
             import ctypes
-            ctypes.windll.user32.MessageBoxW(0, message, "Yui", 0x40)
+            ctypes.windll.user32.MessageBoxW(0, message, config.AI_NAME, 0x40)
         return
     bus.listeners.append(remember_and_send)
     threading.Thread(target=server.serve_forever, daemon=True).start()

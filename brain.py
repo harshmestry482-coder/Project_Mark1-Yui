@@ -12,7 +12,7 @@ from tools import Toolbox, api_key
 NEEDS_WEB = re.compile(
     r"\b(latest|news|currently|current (?:president|prime|price|version|score|ceo)|right now|"
     r"price of|weather|score of|who won|president|prime minister|ceo of|release date|"
-    r"search (?:for|the web|online)|look (?:it |this |that )?up|google)\b", re.I)
+    r"search|सर्च|look (?:it |this |that )?up|google)\b", re.I)
 
 
 def needs_search(text):
@@ -64,9 +64,13 @@ class Reply:
         self.memory, self.text, self.mood, self.note = memory, text, mood, note
         self.voice, self.approval = voice, approval
         self.ticket = voice.ticket
+        self.started, self.spoke = time.time(), False
         threading.Thread(target=self._run, daemon=True).start()
 
     def _say(self, sentence):
+        if sentence.strip() and not self.spoke:
+            self.spoke = True
+            print(f"[first words after {time.time() - self.started:.1f}s] ", end="", flush=True)
         self.voice.say(speakable(sentence), self.mood, self.ticket)
 
     def _approve(self, question, detail):
@@ -101,7 +105,7 @@ class Reply:
                     tools.images.clear()
         except Exception as error:
             self.failed = True
-            bus.notice(f"Yui couldn't answer: {error}")
+            bus.notice(f"{config.AI_NAME} couldn't answer: {error}")
         finally:
             self.done.set()
 
@@ -119,7 +123,11 @@ class Reply:
             content += piece
             self.full += piece
             waiting += piece
-            *finished, waiting = re.split(r"(?<=[.!?])\s+", waiting)
+            *finished, waiting = re.split(r"(?<=[.!?।॥])\s+", waiting)
+            if not self.spoke and not finished and len(waiting) > 50:  # start talking at a comma
+                early = re.match(r"(.{20,}?[,;:])\s+(.*)", waiting, re.S)
+                if early:
+                    finished, waiting = [early.group(1)], early.group(2)
             for sentence in finished:
                 self._say(sentence)
         self._say(waiting)

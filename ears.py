@@ -134,6 +134,20 @@ class Ears:
             return None
         return np.concatenate(keep)
 
+    def _transcribe(self, audio):
+        """Detects which of your languages you spoke, then writes it down."""
+        allowed = config.LANGUAGES
+
+        def run(language):
+            return self.model.transcribe(
+                audio, language=language, beam_size=config.BEAM_SIZE, vad_filter=True,
+                condition_on_previous_text=False, hotwords=config.AI_NAME)
+        segments, info = run(allowed[0] if len(allowed) == 1 else None)
+        if info.language not in allowed:  # e.g. Hindi mistaken for Urdu
+            chances = dict(info.all_language_probs or [])
+            segments, _ = run(max(allowed, key=lambda name: chances.get(name, 0)))
+        return segments
+
     def understand(self, audio):
         """Returns your words, or "" for noise and other people's voices."""
         parts = get_speech_timestamps(audio, VadOptions(
@@ -143,8 +157,6 @@ class Ears:
         audio = self._only_mine([audio[p["start"]:p["end"]] for p in parts])
         if audio is None:
             return ""
-        segments, _ = self.model.transcribe(
-            audio, language="en", beam_size=5, vad_filter=True, condition_on_previous_text=False,
-            hotwords=config.AI_NAME)
+        segments = self._transcribe(audio)
         return " ".join(s.text.strip() for s in segments
                         if s.no_speech_prob < 0.6 and s.avg_logprob > -1.1).strip()

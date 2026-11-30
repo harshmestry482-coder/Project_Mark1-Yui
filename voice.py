@@ -1,6 +1,7 @@
 """Yui's voice: a natural online voice, with Kokoro as offline backup. Can pause or stop anytime."""
 import io
 import queue
+import re
 import threading
 import time
 import urllib.request
@@ -26,6 +27,18 @@ def download(name):
         urllib.request.urlretrieve(URL + name, part)
         part.replace(path)
     return str(path)
+
+
+DEVANAGARI = re.compile("[\u0900-\u097f]")
+MARATHI = re.compile("ळ|(?<![\u0900-\u097f])(?:आहे|आहेस|आहेत|आहात|आहोत|नाही|काय|मला|तुला|तुम्हाला|आणि|पण|मी|कसा|कशी|कसे|झाले|झालं)"
+                     "(?![\u0900-\u097f])")
+
+
+def pick_voice(text):
+    """An Indian voice that matches the language of the sentence."""
+    if not DEVANAGARI.search(text):
+        return config.NATURAL_VOICE
+    return config.MARATHI_VOICE if MARATHI.search(text) else config.HINDI_VOICE
 
 
 class Voice:
@@ -81,7 +94,7 @@ class Voice:
         """Microsoft's neural voice (needs internet; the reply text is sent to Microsoft)."""
         import av
         import edge_tts
-        speech = edge_tts.Communicate(text, config.NATURAL_VOICE, rate=f"{round((speed - 1) * 100):+d}%",
+        speech = edge_tts.Communicate(text, pick_voice(text), rate=f"{round((speed - 1) * 100):+d}%",
                                       connect_timeout=5, receive_timeout=15)
         mp3 = b"".join(c["data"] for c in speech.stream_sync() if c["type"] == "audio")
         resampler = av.AudioResampler(format="flt", layout="mono", rate=24000)
@@ -101,6 +114,8 @@ class Voice:
             except Exception as error:
                 self.offline_until = time.time() + 120
                 bus.notice(f"Natural voice unavailable, using the offline voice: {error}")
+        if DEVANAGARI.search(text):
+            return self.kokoro.create(text, voice="hf_alpha", speed=speed, lang="hi")
         return self.kokoro.create(text, voice=config.VOICE, speed=speed, lang="en-us")
 
     def _prepare(self):

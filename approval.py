@@ -3,8 +3,10 @@ import threading
 
 import bus
 
-YES = {"yes", "yes please", "yep", "sure", "allow", "do it", "go ahead", "yes do it"}
-NO = {"no", "nope", "no thanks", "don't", "deny", "cancel", "don't do it"}
+YES = {"yes", "yes please", "yep", "sure", "allow", "do it", "go ahead", "yes do it",
+       "haan", "haan ji", "हाँ", "हां", "हो", "होय"}
+NO = {"no", "nope", "no thanks", "don't", "deny", "cancel", "don't do it",
+      "nahi", "नहीं", "नही", "नाही", "नको", "मत करो"}
 
 
 class Approval:
