@@ -6,13 +6,18 @@ import time
 
 import bus
 import config
+from approval import NO, YES, Approval
 from brain import Reply, detect_mood
+from gate import Gate
+from learning import Learner
 from memory import Memory
 from voice import Voice
 
 BACKCHANNELS = {"yeah", "yes", "yep", "hmm", "hm", "mm", "mhm", "mm hmm", "uh huh",
                 "ok", "okay", "right", "i see", "oh", "cool", "nice"}
 STOP_WORDS = {"wait", "stop", "hold on", "pause", "wait wait", "one second", "quiet"}
+SMALL_WORDS = {"minimize", "minimise", "go small", "float", "get small"}
+FULL_WORDS = {"come back", "maximize", "maximise", "full screen", "get big", "show yourself"}
 EXIT_WORDS = {"bye", "exit", "quit", "goodbye", "bye bye"}
 
 
@@ -24,6 +29,9 @@ class Yui:
     def __init__(self, memory, voice):
         self.memory, self.voice = memory, voice
         self.reply = None
+        self.approval = Approval()
+        self.erase_asked = False
+        self.learner = Learner(memory, self.speaking)
 
     def speaking(self):
         thinking = self.reply is not None and not self.reply.done.is_set()
@@ -35,6 +43,7 @@ class Yui:
             return ""
         interrupted = self.speaking()
         self.reply.cancel()
+        self.approval.answer(False)
         self.voice.stop()
         heard = " ".join(self.voice.spoken) if interrupted else self.reply.full.strip()
         self.reply = None
@@ -56,6 +65,23 @@ class Yui:
         words = simplify(text)
         busy = self.speaking()
 
+        if self.approval.pending:
+            if words in YES or words in NO:
+                self.voice.stop_speaking()
+                self.approval.answer(words in YES)
+                return True
+            if words in BACKCHANNELS:
+                self.voice.paused.clear()
+                return True
+        erase_asked, self.erase_asked = self.erase_asked, False
+
+        if erase_asked and words in YES | NO:
+            self.finish_turn()
+            if words in YES:
+                self.memory.clear()
+            self.say_now("Okay, I erased my memory." if words in YES else "Okay, I kept everything.")
+            return True
+
         if busy and words in BACKCHANNELS:
             self.voice.paused.clear()  # you're just following along, so she continues
             return True
@@ -65,6 +91,10 @@ class Yui:
             return True
 
         note = self.finish_turn()
+        if words in SMALL_WORDS | FULL_WORDS:
+            bus.emit("window", mode="mini" if words in SMALL_WORDS else "full")
+            self.say_now("Okay.")
+            return True
         if words in EXIT_WORDS:
             self.say_now(f"Bye bye, {config.USER_TITLE}!")
             while self.voice.busy():
@@ -72,16 +102,18 @@ class Yui:
             print()
             return False
         if words == "forget everything":
-            self.memory.clear()
-            self.say_now("Okay, I cleared my saved memory.")
+            self.erase_asked = True
+            self.say_now("This erases all my memories. Say yes to confirm.")
             return True
 
+        previous = self.memory.history
         self.memory.learn(text)
         self.memory.add("user", text)
         self.voice.new_turn()
         bus.emit("reply_start")
         print(f"\n{config.AI_NAME}: ", end="", flush=True)
-        self.reply = Reply(self.memory, detect_mood(text), note, self.voice)
+        self.reply = Reply(self.memory, text, detect_mood(text), note, self.voice, self.approval)
+        self.learner.notice_correction(text, previous)
         return True
 
 
@@ -99,6 +131,7 @@ def run(events, use_keyboard=True):
     bus.state("loading")
     voice = Voice()
     yui = Yui(Memory(), voice)
+    gate, started = Gate(), 0.0
 
     ears = None
     if config.USE_MIC:
@@ -116,6 +149,8 @@ def run(events, use_keyboard=True):
     hearing = False
     running = True
     while running:
+        if yui.speaking():
+            gate.touch()
         if hearing:
             bus.state("listening")
         elif voice.playing:
@@ -127,7 +162,7 @@ def run(events, use_keyboard=True):
         except queue.Empty:
             continue
         if kind == "speech_start":
-            hearing = True
+            hearing, started = True, data
             if yui.speaking():
                 voice.paused.set()  # pause while you talk
         elif kind == "noise":
@@ -137,18 +172,33 @@ def run(events, use_keyboard=True):
             hearing = False
             bus.state("thinking")
             try:
-                text = ears.transcribe(data)
+                text = ears.understand(data)
             except Exception as error:
                 bus.notice(f"Couldn't understand audio: {error}")
                 text = ""
             if text:
-                print(f"\nYou (voice): {text}")
-                running = yui.handle(text)
-            else:
+                urgent = yui.approval.pending or yui.erase_asked or (
+                    yui.speaking() and simplify(text) in STOP_WORDS)
+                meant = gate.accept(text, started, urgent)
+                if meant is None:
+                    print(f"\n(Not for me: {text})")
+                    text = ""
+                elif not meant:  # you only called her
+                    gate.touch()
+                    yui.finish_turn()
+                    yui.say_now("Mm-hm?")
+                else:
+                    print(f"\nYou (voice): {meant}")
+                    running = yui.handle(meant)
+            if not text:
                 voice.paused.clear()
         elif kind == "mic" and ears:
             ears.enabled = not ears.enabled
             bus.emit("mic", available=True, on=ears.enabled)
+        elif kind == "answer":  # the Allow and Deny buttons
+            if yui.approval.pending:
+                voice.stop_speaking()
+                yui.approval.answer(data)
         elif kind == "typed" and data:
             running = yui.handle(data)
         elif kind == "typed":  # plain Enter or the stop button

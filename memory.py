@@ -1,34 +1,147 @@
-"""Saves facts and recent chat in memory.json so Yui remembers you."""
+"""Yui's long-term memory, stored in data/memory.db on your PC.
+
+fact     things about you           (kept forever)
+lesson   what she learned from you  (kept forever)
+summary  old chats made short       (oldest unused ones are dropped after MAX_SUMMARIES)
+
+Old chat text is also kept zipped, up to MAX_ARCHIVE_MB.
+"""
 import json
 import re
+import sqlite3
+import threading
+import time
+import zlib
 
+import numpy as np
+import ollama
+
+import bus
 import config
 
-FILE = config.FOLDER / "memory.json"
+
+def data_folder():
+    """Private files live here. GitHub is told to ignore everything inside."""
+    folder = config.FOLDER / "data"
+    folder.mkdir(exist_ok=True)
+    (folder / ".gitignore").write_text("*\n")
+    return folder
+
+
+def words_of(text):
+    return {w for w in re.findall(r"[a-z0-9]+", text.lower()) if len(w) > 2}
 
 
 class Memory:
     def __init__(self):
-        self.facts, self.history = [], []
-        if FILE.exists():
-            try:
-                data = json.loads(FILE.read_text(encoding="utf-8"))
-                self.facts = data.get("facts", [])
-                self.history = data.get("history", [])
-            except (ValueError, AttributeError):
-                FILE.replace(FILE.with_suffix(".broken.json"))
-                print("(memory.json was damaged, so I kept a copy and started fresh.)")
+        self.lock = threading.RLock()
+        self.version = 0             # changes when you erase memory
+        self.warned = False
+        folder = data_folder()
+        self.db = sqlite3.connect(folder / "memory.db", check_same_thread=False)
+        self.db.executescript("""
+            PRAGMA secure_delete = ON;
+            CREATE TABLE IF NOT EXISTS notes (id INTEGER PRIMARY KEY, kind TEXT, text TEXT,
+                vector BLOB, created REAL, used REAL);
+            CREATE TABLE IF NOT EXISTS chat (id INTEGER PRIMARY KEY, role TEXT, content TEXT, created REAL);
+            CREATE TABLE IF NOT EXISTS archive (id INTEGER PRIMARY KEY, packed BLOB, created REAL);
+        """)
+        self._import_old()
 
-    def save(self):
-        data = {"facts": self.facts, "history": self.history[-config.MAX_HISTORY:]}
-        FILE.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    def _import_old(self):
+        """Move memories from the old memory.json into the database, once."""
+        old = config.FOLDER / "memory.json"
+        if not old.exists():
+            return
+        try:
+            data = json.loads(old.read_text(encoding="utf-8"))
+            for fact in data.get("facts", []):
+                self.remember("fact", fact)
+            for message in data.get("history", []):
+                self.add(message["role"], message["content"])
+            old.replace(config.FOLDER / "data" / "memory.imported.json")
+        except (ValueError, KeyError, TypeError, AttributeError, OSError) as error:
+            bus.notice(f"Couldn't import the old memory.json: {error}")
+
+    # ---------- short-term chat ----------
+    @property
+    def history(self):
+        with self.lock:
+            rows = self.db.execute("SELECT role, content FROM chat ORDER BY id DESC LIMIT ?",
+                                   (config.RECENT_MESSAGES,)).fetchall()
+        return [{"role": role, "content": content} for role, content in reversed(rows)]
 
     def add(self, role, content):
-        self.history = (self.history + [{"role": role, "content": content}])[-config.MAX_HISTORY:]
-        self.save()
+        with self.lock, self.db:
+            self.db.execute("INSERT INTO chat (role, content, created) VALUES (?, ?, ?)",
+                            (role, content, time.time()))
+
+    # ---------- long-term notes ----------
+    def _embed(self, text, purpose):
+        """Turn text into numbers, so notes can be found by meaning."""
+        try:
+            result = ollama.embed(model=config.EMBED_MODEL, input=f"{purpose}: {text}",
+                                  options={"num_gpu": 0}, keep_alive="30m")  # CPU saves GPU memory
+            vector = np.array(result["embeddings"][0], dtype=np.float32)
+            return vector / (np.linalg.norm(vector) or 1)
+        except Exception as error:
+            if not self.warned:
+                self.warned = True
+                bus.notice(f"Memory search is using plain words only: {error}")
+            return None
+
+    def remember(self, kind, text):
+        text = " ".join(str(text).split())[:600]
+        if not text:
+            return
+        vector = self._embed(text, "search_document")
+        blob = None if vector is None else vector.astype(np.float16).tobytes()  # half the space
+        now = time.time()
+        with self.lock, self.db:
+            rows = self.db.execute("SELECT id, text FROM notes WHERE kind = ?", (kind,)).fetchall()
+            same = next((i for i, old in rows if old.lower() == text.lower()), None)
+            if same:
+                self.db.execute("UPDATE notes SET used = ? WHERE id = ?", (now, same))
+            else:
+                self.db.execute("INSERT INTO notes (kind, text, vector, created, used) VALUES (?,?,?,?,?)",
+                                (kind, text, blob, now, now))
+            extra = self.db.execute("SELECT id FROM notes WHERE kind = 'summary' ORDER BY used DESC "
+                                    "LIMIT -1 OFFSET ?", (config.MAX_SUMMARIES,)).fetchall()
+            self.db.executemany("DELETE FROM notes WHERE id = ?", extra)
+
+    def recall(self, query, limit=6):
+        """The notes that matter most for this message, as (kind, date, text)."""
+        with self.lock:
+            rows = self.db.execute("SELECT id, kind, text, vector, created FROM notes").fetchall()
+        if not rows:
+            return []
+        vector = self._embed(query, "search_query")
+        wanted = words_of(query)
+        scored = []
+        for number, kind, text, blob, created in rows:
+            score = len(wanted & words_of(text)) / (len(wanted) or 1)
+            if vector is not None and blob and len(blob) == len(vector) * 2:
+                score = 0.8 * float(vector @ np.frombuffer(blob, dtype=np.float16)) + 0.2 * score
+                keep = score > config.MIN_MATCH
+            else:
+                keep = score > 0
+            if keep:
+                scored.append((score, created, number, kind, text))
+        best = sorted(scored, reverse=True)[:limit]
+        with self.lock, self.db:
+            self.db.executemany("UPDATE notes SET used = ? WHERE id = ?",
+                                [(time.time(), item[2]) for item in best])
+        return [(kind, time.strftime("%d %b %Y", time.localtime(created)), text)
+                for _, created, _, kind, text in best]
+
+    def newest(self, kind, limit):
+        with self.lock:
+            rows = self.db.execute("SELECT text FROM notes WHERE kind = ? ORDER BY id DESC LIMIT ?",
+                                   (kind, limit)).fetchall()
+        return [row[0] for row in rows]
 
     def learn(self, text):
-        """Keep facts from 'remember that ...' and 'my name is ...'."""
+        """Keep facts from 'remember that ...' and 'my name is ...' exactly as you said them."""
         # Only a request counts, not sentences like "I can't remember that song"
         match = re.match(r"\s*(?:(?:hey |ok |okay )?yui[,.!]? +)?(?:(?:can|could) you +)?"
                          r"(?:please +)?remember (?:that )?(.+)", text, re.I)
@@ -36,10 +149,42 @@ class Memory:
         name = re.search(r"\bmy name is (\w+)", text, re.I)
         if not fact and name:
             fact = f"my name is {name.group(1)}"
-        if fact and fact not in self.facts:
-            self.facts.append(fact)
-            self.save()
+        if fact:
+            self.remember("fact", f'The user said: "{fact}"')
+
+    # ---------- compression ----------
+    def old_chat(self):
+        """The oldest messages, once the chat has grown long enough to compress."""
+        with self.lock:
+            count = self.db.execute("SELECT COUNT(*) FROM chat").fetchone()[0]
+            if count < config.COMPRESS_AFTER:
+                return []
+            return self.db.execute("SELECT id, role, content FROM chat ORDER BY id LIMIT ?",
+                                   (count - config.RECENT_MESSAGES,)).fetchall()
+
+    def compress(self, rows, summary, facts, version):
+        """Replace old messages with a short summary, and zip the original text."""
+        if version != self.version:
+            return
+        self.remember("summary", summary)
+        for fact in facts:
+            self.remember("fact", fact)
+        packed = zlib.compress(json.dumps([row[1:] for row in rows]).encode(), 9)
+        with self.lock, self.db:
+            self.db.execute("INSERT INTO archive (packed, created) VALUES (?, ?)", (packed, time.time()))
+            self.db.executemany("DELETE FROM chat WHERE id = ?", [(row[0],) for row in rows])
+            total = 0
+            for number, size in self.db.execute(
+                    "SELECT id, LENGTH(packed) FROM archive ORDER BY id DESC").fetchall():
+                total += size
+                if total > config.MAX_ARCHIVE_MB * 1_000_000:
+                    self.db.execute("DELETE FROM archive WHERE id = ?", (number,))
 
     def clear(self):
-        self.facts, self.history = [], []
-        self.save()
+        with self.lock:
+            self.version += 1
+            with self.db:
+                for table in ("notes", "chat", "archive"):
+                    self.db.execute(f"DELETE FROM {table}")
+            self.db.execute("VACUUM")
+            (config.FOLDER / "data" / "memory.imported.json").unlink(missing_ok=True)

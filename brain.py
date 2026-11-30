@@ -1,11 +1,23 @@
-"""Conversation engine: builds the prompt and streams the reply sentence by sentence."""
+"""Conversation engine: gathers memory, lets Yui decide which tools to use, streams the reply."""
 import re
 import threading
+import time
 
 import ollama
 
 import bus
 import config
+from tools import Toolbox, api_key
+
+NEEDS_WEB = re.compile(
+    r"\b(latest|news|currently|current (?:president|prime|price|version|score|ceo)|right now|"
+    r"price of|weather|score of|who won|president|prime minister|ceo of|release date|"
+    r"search (?:for|the web|online)|look (?:it |this |that )?up|google)\b", re.I)
+
+
+def needs_search(text):
+    local = re.match(r"\s*(open|type|press|remember|close)\b", text, re.I) or re.search(r"\bscreen\b", text, re.I)
+    return bool(NEEDS_WEB.search(text)) and not local
 
 
 def detect_mood(text):
@@ -16,48 +28,104 @@ def detect_mood(text):
     return "neutral"
 
 
-class Reply:
-    """One answer, generated in the background. Call cancel() to cut it off."""
+def speakable(text):
+    """Remove links and formatting, so they aren't read aloud."""
+    text = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", text)
+    text = re.sub(r"https?://\S+", "", text)
+    return re.sub(r"[*_#`>|]+", "", text)
 
-    def __init__(self, memory, mood, note, voice):
+
+def build_prompt(memory, text, mood, note):
+    parts = [config.PERSONALITY, config.THINKING_RULES,
+             "Now: " + time.strftime("%A, %d %B %Y, %I:%M %p")]
+    notes = memory.recall(text)
+    facts = memory.newest("fact", 8)
+    lessons = memory.newest("lesson", 5)
+    lessons += [n[2] for n in notes if n[0] == "lesson" and n[2] not in lessons]
+    facts += [n[2] for n in notes if n[0] == "fact" and n[2] not in facts]
+    past = [f"{date}: {body}" for kind, date, body in notes if kind == "summary"]
+    for title, items in (("Lessons you learned from this user. Follow them", lessons),
+                         ("Facts you remember about the user", facts),
+                         ("Notes from older chats", past)):
+        if items:
+            parts.append(title + ":\n- " + "\n- ".join(items))
+    parts += [config.MOODS[mood][3], note]
+    return "\n\n".join(p for p in parts if p)
+
+
+class Reply:
+    """One answer, made in the background. Call cancel() to cut it off."""
+
+    def __init__(self, memory, text, mood, note, voice, approval):
         self.full = ""
         self.failed = False
         self.cancelled = threading.Event()
         self.done = threading.Event()
-        self.voice = voice
+        self.memory, self.text, self.mood, self.note = memory, text, mood, note
+        self.voice, self.approval = voice, approval
         self.ticket = voice.ticket
-        self.mood = mood
-
-        system = config.PERSONALITY
-        if memory.facts:
-            system += "\nThings the user asked you to remember (their words):\n- " + "\n- ".join(memory.facts)
-        system += "\n" + config.MOODS[mood][3] + "\n" + note
-        self.messages = [{"role": "system", "content": system}] + memory.history
         threading.Thread(target=self._run, daemon=True).start()
 
     def _say(self, sentence):
-        self.voice.say(sentence, self.mood, self.ticket)
+        self.voice.say(speakable(sentence), self.mood, self.ticket)
+
+    def _approve(self, question, detail):
+        if self.cancelled.is_set():
+            return False
+        return self.approval.ask(question, detail, self._say, self.cancelled)
 
     def _run(self):
-        waiting = ""
         try:
-            stream = ollama.chat(model=config.MODEL, messages=self.messages,
-                                 stream=True, keep_alive="30m")
-            for chunk in stream:
-                if self.cancelled.is_set():
+            system = build_prompt(self.memory, self.text, self.mood, self.note)
+            messages = [{"role": "system", "content": system}] + self.memory.history
+            tools = Toolbox(self.memory, self.text, self._approve)
+            think = bool(re.search(r"\bthink (carefully|hard|deeply)\b", self.text, re.I))
+            if config.AUTO_SEARCH and api_key() and needs_search(self.text):
+                found = tools.run("web_search", {"query": self.text})
+                messages[0]["content"] += "\n\nYou already searched for this message:\n" + found
+            for step in range(config.MAX_STEPS + 1):
+                last = step == config.MAX_STEPS  # no more tools, she must answer now
+                content, calls = self._stream(messages, None if last else tools.definitions(), think)
+                if self.cancelled.is_set() or not calls:
                     return
-                piece = chunk["message"]["content"]
-                self.full += piece
-                waiting += piece
-                *finished, waiting = re.split(r"(?<=[.!?])\s+", waiting)
-                for sentence in finished:
-                    self._say(sentence)
-            self._say(waiting)
+                messages.append({"role": "assistant", "content": content, "tool_calls": calls})
+                for call in calls[:3]:
+                    if self.cancelled.is_set():
+                        return
+                    name = call.function.name
+                    result = tools.run(name, call.function.arguments)
+                    messages.append({"role": "tool", "tool_name": name, "content": result})
+                if tools.images:
+                    messages.append({"role": "user", "images": tools.images[:],
+                                     "content": "(Here is the screenshot you asked for.)"})
+                    tools.images.clear()
         except Exception as error:
             self.failed = True
-            bus.notice(f"Couldn't reach the model: {error}")
+            bus.notice(f"Yui couldn't answer: {error}")
         finally:
             self.done.set()
+
+    def _stream(self, messages, tools, think):
+        """One round with the model. Speaks finished sentences and collects tool requests."""
+        stream = ollama.chat(model=config.MODEL, messages=messages, tools=tools, stream=True,
+                             think=think, keep_alive="30m", options={"num_ctx": config.CONTEXT, "temperature": config.TEMPERATURE})
+        content, waiting, calls = "", "", []
+        for chunk in stream:
+            if self.cancelled.is_set():
+                return content, []
+            message = chunk["message"]
+            calls += message.get("tool_calls") or []
+            piece = message.get("content") or ""
+            content += piece
+            self.full += piece
+            waiting += piece
+            *finished, waiting = re.split(r"(?<=[.!?])\s+", waiting)
+            for sentence in finished:
+                self._say(sentence)
+        self._say(waiting)
+        if content:
+            self.full += " "
+        return content, calls
 
     def cancel(self):
         self.cancelled.set()

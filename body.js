@@ -17,7 +17,8 @@ const LOOKS = {
 };
 
 const canvas = document.getElementById("body");
-const gl = canvas.getContext("webgl2", { alpha: false, antialias: false });
+const floating = new URLSearchParams(location.search).has("mini");  // see-through background
+const gl = canvas.getContext("webgl2", { alpha: floating, premultipliedAlpha: true, antialias: false });
 if (!gl) { document.getElementById("hint").textContent = "This browser can't draw Yui's body (WebGL 2 is off)."; return; }
 
 // The same random numbers every time, so her brain keeps its shape
@@ -234,11 +235,16 @@ void main() {
   o = vec4(c, 1.0);
 }`;
 const MIX_FS = `#version 300 es
-precision highp float; uniform sampler2D image, soft, wide; uniform float glow; in vec2 uv; out vec4 o;
+precision highp float; uniform sampler2D image, soft, wide; uniform float glow, floating; in vec2 uv; out vec4 o;
 void main() {
   vec3 c = texture(image, uv).rgb + (texture(soft, uv).rgb * 0.75 + texture(wide, uv).rgb * 0.9) * glow;
   c = 1.0 - exp(-c * 1.25);
-  o = vec4(c + vec3(0.019, 0.019, 0.031) * (1.0 - c), 1.0);
+  if (floating > 0.5) {                      // glow over a soft dark disc, so she shows on any screen
+    float shade = 0.6 * smoothstep(0.98, 0.45, length(uv - 0.5) * 2.0);
+    float a = clamp(max(c.r, max(c.g, c.b)) * 1.3, 0.0, 1.0);
+    float fade = smoothstep(1.0, 0.86, length(uv - 0.5) * 2.0);
+    o = vec4(c, a + shade * (1.0 - a)) * fade;
+  } else o = vec4(c + vec3(0.019, 0.019, 0.031) * (1.0 - c), 1.0);
 }`;
 
 function program(vs, fs) {
@@ -299,7 +305,7 @@ function resize() {
 new ResizeObserver(resize).observe(canvas);
 
 // ---------- touching her: rotate and zoom ----------
-const HOME = { pitch: .35, dist: 3.45 };
+const HOME = { pitch: .35, dist: floating ? 3.2 : 3.45 };
 let yaw = 0, pitch = HOME.pitch, dist = HOME.dist, wanted = HOME.dist;
 let drag = null, speedX = 0, speedY = 0, touched = -1e9;
 canvas.addEventListener("contextmenu", e => e.preventDefault());
@@ -447,6 +453,7 @@ function draw(stamp) {
   mixProgram.use();
   [scene, small[1], tiny[1]].forEach((t, i) => { gl.activeTexture(gl.TEXTURE0 + i); gl.bindTexture(gl.TEXTURE_2D, t.texture); });
   gl.uniform1i(mixProgram.at("image"), 0); gl.uniform1i(mixProgram.at("soft"), 1); gl.uniform1i(mixProgram.at("wide"), 2);
+  gl.uniform1f(mixProgram.at("floating"), floating ? 1 : 0);
   gl.uniform1f(mixProgram.at("glow"), GLOW * (.55 + .3 * voiceSize));
   gl.drawArrays(gl.TRIANGLES, 0, 3);
   gl.activeTexture(gl.TEXTURE0);

@@ -1,5 +1,6 @@
-"""Yui's ears: always listens, cuts your speech into sentences, faster-whisper reads them."""
+"""Yui's ears: captures speech, rejects noise and other people, then turns it into text."""
 import collections
+import os
 import queue
 import threading
 import time
@@ -7,27 +8,56 @@ import time
 import numpy as np
 import sounddevice as sd
 from faster_whisper import WhisperModel
+from faster_whisper.vad import VadOptions, get_speech_timestamps
 
 import bus
 import config
+from speaker import VoiceID
 
 RATE = 16000
 BLOCK = 480  # 30 ms
+HEADSET_WORDS = ("headset", "headphone", "earphone", "earbud", "airpod", "buds", "hands-free")
+
+
+def using_headphones():
+    """HEADPHONES = "auto" guesses from the name of your sound output."""
+    if config.HEADPHONES != "auto":
+        return bool(config.HEADPHONES)
+    try:
+        name = sd.query_devices(kind="output")["name"].lower()
+    except Exception:
+        return False
+    return any(word in name for word in HEADSET_WORDS)
+
+
+def key_held():
+    if os.name != "nt":
+        return False
+    import ctypes
+    return bool(ctypes.windll.user32.GetAsyncKeyState(config.TALK_KEY) & 0x8000)
 
 
 class Ears:
     def __init__(self, events, voice):
         self.events, self.voice = events, voice
         self.enabled = True  # the mic button in the app changes this
+        self.headphones = using_headphones()
+        bus.notice("Headphones found: you can interrupt by voice." if self.headphones else
+                   "Speaker mode: the mic waits while I talk.")
         print("Loading ears (downloads once the first time)...")
         self.model = WhisperModel(config.WHISPER_MODEL, device="cpu", compute_type="int8")
+        self.voice_id = VoiceID()
         self.blocks = queue.Queue()
-        self.stream = sd.InputStream(samplerate=RATE, channels=1, dtype="float32",
+        self.stream = sd.InputStream(samplerate=RATE, channels=1, dtype="float32", device=config.MIC_DEVICE,
                                      blocksize=BLOCK, callback=self._capture)
         self.stream.start()
+        try:
+            bus.notice("Mic in use: " + sd.query_devices(config.MIC_DEVICE, kind="input")["name"])
+        except Exception:
+            pass
         print("Stay quiet for one second while I check the room noise...")
         levels = [self._level(self.blocks.get(timeout=5)) for _ in range(33)]
-        self.threshold = max(config.MIN_MIC_LEVEL, float(np.median(levels)) * 3)
+        self.floor = float(np.median(levels))
         threading.Thread(target=self._detect, daemon=True).start()
 
     def _capture(self, data, frames, time_info, status):
@@ -39,7 +69,7 @@ class Ears:
 
     def _muted(self):
         """Without headphones, ignore the mic while Yui talks so she doesn't hear herself."""
-        if config.HEADPHONES:
+        if self.headphones:
             return False
         return self.voice.busy() or time.time() - self.voice.quiet_since < 0.4
 
@@ -49,6 +79,7 @@ class Ears:
         speech, quiet = [], 0
         while True:
             block = self.blocks.get()
+            held = config.LISTEN_MODE == "push" and key_held()
             if not self.enabled:
                 if speech:
                     self.events.put(("noise", None))
@@ -56,27 +87,64 @@ class Ears:
                 speech, quiet = [], 0
                 continue
             # Never drop a sentence you've already started (she is paused then)
-            if not speech and self._muted():
+            if not speech and not held and self._muted():
                 before.clear(), recent.clear()
                 continue
-            loud = self._level(block) > self.threshold
+            level = self._level(block)
+            loud = level > max(config.MIN_MIC_LEVEL, self.floor * 3)
             if not speech:
                 before.append(block)
                 recent.append(loud)
-                if sum(recent) >= 5:
+                if not loud:
+                    self.floor = 0.98 * self.floor + 0.02 * level  # follows the room's noise
+                start = held if config.LISTEN_MODE == "push" else sum(recent) >= 5
+                if start:
                     speech, quiet = list(before), 0
-                    self.events.put(("speech_start", None))
+                    self.events.put(("speech_start", time.time()))
                 continue
             speech.append(block)
-            bus.emit("level", value=self._level(block))
+            bus.emit("level", value=level)
             quiet = 0 if loud else quiet + 1
             seconds = len(speech) * BLOCK / RATE
-            if quiet * BLOCK / RATE >= config.END_SILENCE or seconds >= 15:
+            if config.LISTEN_MODE == "push":
+                finished = not held or seconds >= 30
+            else:
+                finished = quiet * BLOCK / RATE >= config.END_SILENCE or seconds >= 15
+            if finished:
                 self.events.put(("speech", np.concatenate(speech)))
                 before.clear(), recent.clear()
                 speech, quiet = [], 0
 
-    def transcribe(self, audio):
+    def _only_mine(self, clips):
+        """Cuts out the pieces spoken by other people. Returns None if nothing is yours."""
+        judged = {i: self.voice_id.matches(c) for i, c in enumerate(clips) if len(c) >= RATE}
+        if not judged:  # only short pieces, so judge them together
+            joined = np.concatenate(clips)
+            mine, score = self.voice_id.matches(joined)
+            keep = [joined] if mine else []
+        else:  # a short piece counts only if the longer pieces closest to it are yours
+            keep = []
+            for i, clip in enumerate(clips):
+                near = min(abs(i - j) for j in judged)
+                if all(ok for j, (ok, _) in judged.items() if abs(i - j) == near):
+                    keep.append(clip)
+            score = max(s for _, s in judged.values())
+        if not keep:
+            print(f"(Ignored another voice, match {score:.2f})")
+            return None
+        return np.concatenate(keep)
+
+    def understand(self, audio):
+        """Returns your words, or "" for noise and other people's voices."""
+        parts = get_speech_timestamps(audio, VadOptions(
+            threshold=0.6, min_speech_duration_ms=200, min_silence_duration_ms=300, speech_pad_ms=150))
+        if not parts:
+            return ""  # not human speech
+        audio = self._only_mine([audio[p["start"]:p["end"]] for p in parts])
+        if audio is None:
+            return ""
         segments, _ = self.model.transcribe(
-            audio, language="en", beam_size=1, vad_filter=True, condition_on_previous_text=False)
-        return " ".join(s.text.strip() for s in segments if s.no_speech_prob < 0.6).strip()
+            audio, language="en", beam_size=5, vad_filter=True, condition_on_previous_text=False,
+            hotwords=config.AI_NAME)
+        return " ".join(s.text.strip() for s in segments
+                        if s.no_speech_prob < 0.6 and s.avg_logprob > -1.1).strip()

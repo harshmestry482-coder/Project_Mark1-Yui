@@ -37,9 +37,11 @@ connected = threading.Event()
 def remember_and_send(message):
     with lock:
         kind = message["type"]
-        if kind in ("state", "mic"):
+        if kind in ("state", "mic", "confirm"):
             latest[kind] = message
-        elif kind in ("user", "reply_start", "sentence", "notice"):
+        elif kind == "confirm_done":
+            latest.pop("confirm", None)
+        elif kind in ("user", "reply_start", "sentence", "notice", "sources"):
             chat.append(message)
             del chat[:-60]
         for client in clients:
@@ -118,6 +120,10 @@ class Handler(BaseHTTPRequestHandler):
             events.put(("typed", text))
         elif self.path == "/stop":
             events.put(("typed", ""))
+        elif self.path == "/answer":
+            events.put(("answer", body.get("yes") is True))
+        elif self.path == "/window" and body.get("mode") in ("mini", "full"):
+            bus.emit("window", mode=body["mode"])
         elif self.path == "/mic":
             events.put(("mic", None))
         else:
@@ -190,8 +196,15 @@ def main():
     bus.listeners.append(remember_and_send)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     url = f"http://127.0.0.1:{PORT}/?token={TOKEN}"
-    open_window(url)
     threading.Thread(target=run_yui, daemon=True).start()
+    try:
+        import desktop
+    except ImportError as error:
+        bus.notice(f"Floating mode needs PySide6 ({error}). Using a browser window.")
+    else:
+        desktop.run(url, bus.listeners)  # returns when you close her window
+        os._exit(0)
+    open_window(url)
 
     # Quit shortly after the window is closed, so the mic doesn't stay on
     try:

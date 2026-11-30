@@ -1,4 +1,5 @@
-"""Yui's voice: Kokoro makes the audio, and playback can pause or stop at any moment."""
+"""Yui's voice: a natural online voice, with Kokoro as offline backup. Can pause or stop anytime."""
+import io
 import queue
 import threading
 import time
@@ -34,8 +35,11 @@ class Voice:
         self.paused = threading.Event()
         self.spoken = []             # sentences she has started saying
         self.pending = 0
+        self.number = 0              # counts sentences
+        self.skip_before = 0
         self.quiet_since = 0.0
         self.playing = False         # True while sound is coming out
+        self.offline_until = 0.0     # when the natural voice may be tried again
         self.lock = threading.Lock()
         self.texts, self.audio = queue.Queue(), queue.Queue()
         threading.Thread(target=self._prepare, daemon=True).start()
@@ -47,13 +51,21 @@ class Voice:
             return
         with self.lock:
             self.pending += 1
-        self.texts.put((ticket, text.strip(), mood))
+            self.number += 1
+            number = self.number
+        self.texts.put((ticket, text.strip(), mood, number))
 
     def busy(self):
         return self.pending > 0
 
     def stop(self):
         self.ticket += 1
+        self.paused.clear()
+
+    def stop_speaking(self):
+        """Hush, but let the current answer continue (used after you allow or deny)."""
+        with self.lock:
+            self.skip_before = self.number
         self.paused.clear()
 
     def new_turn(self):
@@ -65,35 +77,60 @@ class Voice:
             self.pending -= 1
         self.quiet_since = time.time()
 
+    def _natural(self, text, speed):
+        """Microsoft's neural voice (needs internet; the reply text is sent to Microsoft)."""
+        import av
+        import edge_tts
+        speech = edge_tts.Communicate(text, config.NATURAL_VOICE, rate=f"{round((speed - 1) * 100):+d}%",
+                                      connect_timeout=5, receive_timeout=15)
+        mp3 = b"".join(c["data"] for c in speech.stream_sync() if c["type"] == "audio")
+        resampler = av.AudioResampler(format="flt", layout="mono", rate=24000)
+        parts = []
+        with av.open(io.BytesIO(mp3)) as audio:
+            for frame in audio.decode(audio=0):
+                parts += [f.to_ndarray().reshape(-1) for f in resampler.resample(frame)]
+        parts += [f.to_ndarray().reshape(-1) for f in resampler.resample(None)]
+        samples = np.concatenate(parts).astype(np.float32)
+        loud = np.flatnonzero(np.abs(samples) > 0.005)
+        return (samples[:loud[-1] + 1] if len(loud) else samples), 24000  # trim the silent tail
+
+    def _synthesize(self, text, speed):
+        if config.VOICE_ENGINE == "natural" and time.time() > self.offline_until:
+            try:
+                return self._natural(text, speed)
+            except Exception as error:
+                self.offline_until = time.time() + 120
+                bus.notice(f"Natural voice unavailable, using the offline voice: {error}")
+        return self.kokoro.create(text, voice=config.VOICE, speed=speed, lang="en-us")
+
     def _prepare(self):
         while True:
-            ticket, text, mood = self.texts.get()
-            if ticket != self.ticket:
+            ticket, text, mood, number = self.texts.get()
+            if ticket != self.ticket or number <= self.skip_before:
                 self._finished_one()
                 continue
             _, speed_change, pause, _ = config.MOODS[mood]
             try:
-                samples, rate = self.kokoro.create(
-                    text, voice=config.VOICE, speed=config.SPEED + speed_change, lang="en-us")
+                samples, rate = self._synthesize(text, config.SPEED + speed_change)
                 silence = np.zeros(int(rate * pause), dtype=np.float32)
                 samples = np.concatenate([samples.astype(np.float32), silence])
             except Exception as error:
                 bus.notice(f"Voice failed: {error}")
                 samples, rate = None, 0
-            self.audio.put((ticket, text, samples, rate))
+            self.audio.put((ticket, text, samples, rate, number))
 
     def _play(self):
         while True:
-            ticket, text, samples, rate = self.audio.get()
+            ticket, text, samples, rate, number = self.audio.get()
             try:
                 self._wait_while_paused(ticket)
-                if ticket != self.ticket:
+                if ticket != self.ticket or number <= self.skip_before:
                     continue
                 self.spoken.append(text)
                 print(text, end=" ", flush=True)
                 bus.emit("sentence", text=text)
                 if samples is not None:
-                    self._output(ticket, samples, rate)
+                    self._output(ticket, samples, rate, number)
             except Exception as error:
                 bus.notice(f"Couldn't play audio: {error}")
             finally:
@@ -106,12 +143,12 @@ class Voice:
             self.playing = False
             time.sleep(0.05)
 
-    def _output(self, ticket, samples, rate):
+    def _output(self, ticket, samples, rate, number):
         block = rate // 20  # 50 ms pieces, so she can stop quickly
         with sd.OutputStream(samplerate=rate, channels=1, dtype="float32") as stream:
             for start in range(0, len(samples), block):
                 self._wait_while_paused(ticket)
-                if ticket != self.ticket:
+                if ticket != self.ticket or number <= self.skip_before:
                     return
                 piece = samples[start:start + block]
                 self.playing = True
