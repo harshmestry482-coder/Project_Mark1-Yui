@@ -69,7 +69,8 @@ class Windows(QObject):
         self.mini.setAttribute(Qt.WA_TranslucentBackground)
         self.mini.setAttribute(Qt.WA_ShowWithoutActivating)
         self.mini.page().setBackgroundColor(QColor(0, 0, 0, 0))
-        self.mini.resize(config.MINI_SIZE, config.MINI_SIZE + 60)
+        self.size = config.MINI_SIZE
+        self.mini.resize(self.size, self.size + 60)
         area = app.primaryScreen().availableGeometry()
         self.mini.move(area.bottomRight() - QPoint(self.mini.width() + 10, self.mini.height() + 10))
         self.mini.load(self.mini.address)
@@ -79,8 +80,25 @@ class Windows(QObject):
         self.switch.connect(self.show_mode)
         self.full.show()
 
+    def refresh(self):
+        """Applies a new name or floating size straight away."""
+        self.full.setWindowTitle(config.AI_NAME)
+        self.mini.setWindowTitle(config.AI_NAME + " mini")
+        if self.size == config.MINI_SIZE:
+            return
+        self.size = config.MINI_SIZE
+        middle = self.mini.geometry().center()
+        area = self.mini.screen().availableGeometry()
+        width = min(self.size, area.width())
+        height = min(self.size + 60, area.height())
+        x = max(area.left(), min(middle.x() - width // 2, area.right() - width + 1))
+        y = max(area.top(), min(middle.y() - height // 2, area.bottom() - height + 1))
+        self.mini.setGeometry(x, y, width, height)
+
     def show_mode(self, mode):
-        if mode == "mini":
+        if mode == "settings":
+            self.refresh()
+        elif mode == "mini":
             self.mini.show()
             self.full.hide()
         else:
@@ -98,6 +116,8 @@ def run(url, listeners):
     def watch(message):
         if message["type"] == "window":
             windows.switch.emit(message["mode"])
+        elif message["type"] == "settings":
+            windows.switch.emit("settings")
         elif message["type"] == "closed":
             windows.switch.emit("full")
     listeners.append(watch)

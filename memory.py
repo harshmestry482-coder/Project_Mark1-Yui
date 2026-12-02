@@ -16,6 +16,7 @@ import zlib
 import numpy as np
 import ollama
 
+import anatomy
 import bus
 import config
 
@@ -26,6 +27,10 @@ def data_folder():
     folder.mkdir(exist_ok=True)
     (folder / ".gitignore").write_text("*\n")
     return folder
+
+
+BASE_NERVES = 5000  # she starts with these. New knowledge adds more
+GROWTH = {"fact": 10, "lesson": 25, "summary": 15, "message": 2, "task": 3}
 
 
 def words_of(text):
@@ -45,7 +50,14 @@ class Memory:
                 vector BLOB, created REAL, used REAL);
             CREATE TABLE IF NOT EXISTS chat (id INTEGER PRIMARY KEY, role TEXT, content TEXT, created REAL);
             CREATE TABLE IF NOT EXISTS archive (id INTEGER PRIMARY KEY, packed BLOB, created REAL);
+            CREATE TABLE IF NOT EXISTS growth (id INTEGER PRIMARY KEY, nerves INTEGER);
         """)
+        if not self.db.execute("SELECT 1 FROM growth").fetchone():  # count what she already knows
+            known = sum(GROWTH.get(kind, 0) * n for kind, n in
+                        self.db.execute("SELECT kind, COUNT(*) FROM notes GROUP BY kind"))
+            known += GROWTH["message"] * self.db.execute("SELECT COUNT(*) FROM chat").fetchone()[0]
+            with self.db:
+                self.db.execute("INSERT INTO growth VALUES (1, ?)", (BASE_NERVES + known,))
         self._import_old()
 
     def _import_old(self):
@@ -75,6 +87,7 @@ class Memory:
         with self.lock, self.db:
             self.db.execute("INSERT INTO chat (role, content, created) VALUES (?, ?, ?)",
                             (role, content, time.time()))
+            self.db.execute("UPDATE growth SET nerves = nerves + ?", (GROWTH["message"],))
 
     # ---------- long-term notes ----------
     def _embed(self, text, purpose):
@@ -105,6 +118,9 @@ class Memory:
             else:
                 self.db.execute("INSERT INTO notes (kind, text, vector, created, used) VALUES (?,?,?,?,?)",
                                 (kind, text, blob, now, now))
+                if kind in GROWTH:
+                    self.grow(kind)
+                anatomy.note("memory", f"Saved a {kind}: {text}")
             extra = self.db.execute("SELECT id FROM notes WHERE kind = 'summary' ORDER BY used DESC "
                                     "LIMIT -1 OFFSET ?", (config.MAX_SUMMARIES,)).fetchall()
             self.db.executemany("DELETE FROM notes WHERE id = ?", extra)
@@ -133,6 +149,23 @@ class Memory:
                                 [(time.time(), item[2]) for item in best])
         return [(kind, time.strftime("%d %b %Y", time.localtime(created)), text)
                 for _, created, _, kind, text in best]
+
+    # ---------- growth ----------
+    def grow(self, what):
+        """New knowledge adds nerves to her body."""
+        with self.lock, self.db:
+            self.db.execute("UPDATE growth SET nerves = nerves + ?", (GROWTH[what],))
+
+    def stats(self):
+        with self.lock:
+            counts = dict(self.db.execute("SELECT kind, COUNT(*) FROM notes GROUP BY kind"))
+            chat = self.db.execute("SELECT COUNT(*) FROM chat").fetchone()[0]
+            packed = self.db.execute("SELECT COALESCE(SUM(LENGTH(packed)), 0) FROM archive").fetchone()[0]
+            nerves = self.db.execute("SELECT nerves FROM growth").fetchone()[0]
+        file = data_folder() / "memory.db"
+        return {"fact": counts.get("fact", 0), "lesson": counts.get("lesson", 0),
+                "summary": counts.get("summary", 0), "chat": chat, "nerves": nerves,
+                "archive_kb": round(packed / 1000, 1), "file_kb": file.stat().st_size // 1000}
 
     def newest(self, kind, limit):
         with self.lock:
@@ -181,9 +214,40 @@ class Memory:
                 if total > config.MAX_ARCHIVE_MB * 1_000_000:
                     self.db.execute("DELETE FROM archive WHERE id = ?", (number,))
 
+    def clear_history(self):
+        """Removes past chats and their summaries. Facts and lessons stay."""
+        with self.lock:
+            self.version += 1
+            with self.db:
+                self.db.execute("DELETE FROM chat")
+                self.db.execute("DELETE FROM archive")
+                self.db.execute("DELETE FROM notes WHERE kind = 'summary'")
+            self.db.execute("VACUUM")
+            (config.FOLDER / "data" / "memory.imported.json").unlink(missing_ok=True)
+
+    def matching(self, topic):
+        """Ids of notes and chat lines that mention every word of the topic."""
+        wanted = words_of(topic)
+        if not wanted:
+            return [], []
+        with self.lock:
+            notes = self.db.execute("SELECT id, text FROM notes").fetchall()
+            chat = self.db.execute("SELECT id, content FROM chat").fetchall()
+        return ([i for i, text in notes if wanted <= words_of(text)],
+                [i for i, text in chat if wanted <= words_of(text)])
+
+    def delete(self, notes, chat):
+        with self.lock:
+            self.version += 1
+            with self.db:
+                self.db.executemany("DELETE FROM notes WHERE id = ?", [(i,) for i in notes])
+                self.db.executemany("DELETE FROM chat WHERE id = ?", [(i,) for i in chat])
+
     def clear(self):
         with self.lock:
             self.version += 1
+            with self.db:
+                self.db.execute("UPDATE growth SET nerves = ?", (BASE_NERVES,))
             with self.db:
                 for table in ("notes", "chat", "archive"):
                     self.db.execute(f"DELETE FROM {table}")

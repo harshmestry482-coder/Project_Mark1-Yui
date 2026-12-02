@@ -1,10 +1,19 @@
 // Yui's body: an outer shell with a living nerve network inside, drawn on the graphics card.
-// It reads "mood" and "level" from ui.html. Right-drag rotates, the mouse wheel zooms.
+// It reads "mood", "level", "nerves" and "parts" from ui.html.
+// Left-drag moves, right-drag rotates, the wheel zooms to the mouse, a click opens a part.
 (() => {
 // ---------- settings (edit these) ----------
 const SHELL_NODES = 1400;     // dots on the outer shell
 const NEURONS = 60;           // nerve cells inside (63 at most)
-const FINE_FIBRES = 750;      // thin background nerves
+const FINE_FIBRES = 450;      // thin background nerves
+const MAX_WEB = 16000;        // most web nerves drawn (the count shown can go higher)
+const WEB_PIECES = 3;         // bends in each web nerve
+const BASE_WEB = 5000;
+// where each part of her lives inside the sphere
+const PLACES = {
+  thinking: [.02, .1, .1], memory: [-.55, .05, .15], learning: [-.25, -.5, .25], hearing: [.58, .12, -.1],
+  speech: [.3, -.33, .45], eyes: [.2, .55, .3], search: [-.32, .45, -.28], hands: [.22, -.45, -.38],
+};
 const GLOW = 0.65;            // strength of the soft light around her
 const FPS = 40;
 // How each state looks: spin, breathing speed, depth of movement, signals per second, brightness
@@ -137,10 +146,54 @@ for (let i = 0; i < FINE_FIBRES; i++) branch(inBall(.82), direction(), Math.floo
 for (let i = 0; i < 1500; i++) dot(inBall(.95), random() < .04 ? .015 : .0055, between(.25, .8), 0);
 for (let i = 0; i < 70; i++) dot(inBall(.65), between(.22, .5), between(.025, .06), 2);
 
+// 5. the web: thousands of fine sagging threads, like fog. This is the part that grows
+const knots = [...cells];
+for (let i = 0; i < 2600; i++) {
+  const home = cells[i % cells.length];
+  knots.push(i % 3 ? add(home, inBall(.3)) : inBall(.9));
+}
+const grid = new Map(), cube = p => p.map(v => Math.floor(v / .16)).join();
+knots.forEach((p, i) => { const k = cube(p); grid.has(k) ? grid.get(k).push(i) : grid.set(k, [i]); });
+const nearby = knots.map((p, i) => {
+  const found = [], [x, y, z] = p.map(v => Math.floor(v / .16));
+  for (let a = -1; a < 2; a++) for (let b = -1; b < 2; b++) for (let c = -1; c < 2; c++)
+    for (const j of grid.get([x + a, y + b, z + c].join()) || []) if (j !== i) found.push(j);
+  return found.sort((a, b) => len(sub(knots[a], p)) - len(sub(knots[b], p))).slice(0, 9);
+});
+const owner = knots.map(p => cells.reduce((best, c, i) => len(sub(c, p)) < len(sub(cells[best], p)) ? i : best, 0));
+const webData = new Float32Array(MAX_WEB * WEB_PIECES * 6 * 14);
+let at = 0;
+for (let f = 0; f < MAX_WEB; f++) {
+  let i = random() * knots.length | 0;
+  while (!nearby[i].length) i = random() * knots.length | 0;
+  const a = knots[i], b = knots[nearby[i][random() * nearby[i].length | 0]];
+  const bend = add([0, 0, 0], direction(), len(sub(b, a)) * .3);
+  const point = s => { const t = s / WEB_PIECES; return add(add(a, sub(b, a), t), bend, Math.sin(t * Math.PI)); };
+  const bright = between(.07, .17), phase = random() * 6.28;
+  for (let s = 0; s < WEB_PIECES; s++) {
+    const p = point(s), q = point(s + 1);
+    for (const [end, side] of CORNERS) {
+      webData.set([p[0], p[1], p[2], q[0], q[1], q[2], end, side, .0007, .0007, bright, owner[i], 0, phase], at);
+      at += 14;
+    }
+  }
+}
+// each part of her is a bright knot with its own threads, tied to the nearest nerve cell
+const partCell = {};
+for (const [key, p] of Object.entries(PLACES)) {
+  const cell = cells.reduce((best, c, i) => len(sub(c, p)) < len(sub(cells[best], p)) ? i : best, 0);
+  partCell[key] = cell;
+  dot(p, .09, .5, 1, cell); dot(p, .03, 1, 0, cell);
+  for (let k = 0; k < 7; k++) branch(p, direction(), 9, .008, .55, cell, 1);
+  const way = wiggle(p, cells[cell], .15, 4);
+  for (let k = 0; k < way.length - 1; k++) line(way[k], way[k + 1], .004, .004, .7, cell);
+}
+
 // ---------- shaders ----------
 const COMMON = `#version 300 es
 precision highp float;
-uniform float yaw, pitch, dist, time, flow, breath, wave, voice, light;
+uniform float yaw, pitch, dist, time, flow, breath, wave, voice, light, lift;
+uniform vec2 pan;
 uniform vec2 focal, screen;
 uniform float act[64];
 vec3 alive(vec3 p) {                       // breathing, ripples and swaying
@@ -157,7 +210,7 @@ vec3 toView(vec3 p) {
   vec3 q = vec3(p.x*c + p.z*s, p.y, p.z*c - p.x*s);
   return vec3(q.x, q.y*a - q.z*b, q.y*b + q.z*a - dist);
 }
-vec4 project(vec3 v) { return vec4(v.xy * focal, -v.z * 0.999 - 0.04, -v.z); }
+vec4 project(vec3 v) { return vec4(v.xy * focal + (pan + vec2(0.0, lift)) * -v.z, -v.z * 0.999 - 0.04, -v.z); }
 float fog(float z) { return smoothstep(0.04, 0.45, -z) * mix(1.0, 0.3, smoothstep(dist - 0.5, dist + 1.1, -z)); }
 `;
 const LINE_VS = COMMON + `
@@ -178,7 +231,7 @@ void main() {
   vec4 p = second ? pb : pa;
   float z = second ? vb.z : va.z;
   float pixels = (second ? shape.w : shape.z) * focal.y * screen.y * 0.5 / -z * 2.2;
-  float wide = clamp(pixels, 1.2, 17.0);
+  float wide = clamp(pixels, 1.2, 26.0);
   p.xy += across * shape.y * wide / screen * p.w;
   gl_Position = p;
   side = shape.y;
@@ -242,8 +295,8 @@ void main() {
   if (floating > 0.5) {                      // glow over a soft dark disc, so she shows on any screen
     float shade = 0.6 * smoothstep(0.98, 0.45, length(uv - 0.5) * 2.0);
     float a = clamp(max(c.r, max(c.g, c.b)) * 1.3, 0.0, 1.0);
-    float fade = smoothstep(1.0, 0.86, length(uv - 0.5) * 2.0);
-    o = vec4(c, a + shade * (1.0 - a)) * fade;
+    vec2 edge = smoothstep(vec2(0.0), vec2(0.025), uv) * smoothstep(vec2(0.0), vec2(0.025), 1.0 - uv);
+    o = vec4(c, a + shade * (1.0 - a)) * edge.x * edge.y;
   } else o = vec4(c + vec3(0.019, 0.019, 0.031) * (1.0 - c), 1.0);
 }`;
 
@@ -274,6 +327,7 @@ const lineProgram = program(LINE_VS, LINE_FS), dotProgram = program(DOT_VS, DOT_
 const blurProgram = program(FULL_VS, BLUR_FS), mixProgram = program(FULL_VS, MIX_FS);
 const lineShape = shapeBuffer(new Float32Array(lines), [3, 3, 4, 4]);
 const dotShape = shapeBuffer(new Float32Array(dots), [3, 4, 1]);
+const webShape = shapeBuffer(webData, [3, 3, 4, 4]);
 const sparkData = new Float32Array(2400 * 8);
 const sparkShape = shapeBuffer(sparkData, [3, 4, 1], gl.DYNAMIC_DRAW);
 const empty = gl.createVertexArray();
@@ -305,24 +359,43 @@ function resize() {
 new ResizeObserver(resize).observe(canvas);
 
 // ---------- touching her: rotate and zoom ----------
-const HOME = { pitch: .35, dist: floating ? 3.2 : 3.45 };
-let yaw = 0, pitch = HOME.pitch, dist = HOME.dist, wanted = HOME.dist;
+const HOME = { pitch: .35, dist: floating ? 3.5 : 3.45 };
+const dist = HOME.dist;       // the camera stays outside her, so zooming never cuts parts away
+let yaw = 0, pitch = HOME.pitch, zoom = 1, wanted = 1, covered = 0, header = 0;
 let drag = null, speedX = 0, speedY = 0, touched = -1e9;
+const panned = [0, 0];                    // how far you've moved her
+let mouse = [0, 0], following = false;    // following = keep the chosen part in the middle
+const screenPoint = e => {
+  const box = canvas.getBoundingClientRect();
+  return [(e.clientX - box.left) / box.width * 2 - 1, 1 - (e.clientY - box.top) / box.height * 2];
+};
 canvas.addEventListener("contextmenu", e => e.preventDefault());
 canvas.addEventListener("pointerdown", e => {
-  if (e.pointerType === "mouse" && e.button !== 2) return;
+  const turning = e.button === 2 || e.pointerType !== "mouse";
+  if (floating && !turning) return;     // left-drag moves the floating window
+  if (!turning && e.button !== 0) return;
   e.preventDefault(); canvas.setPointerCapture(e.pointerId);
-  drag = { x: e.clientX, y: e.clientY, t: performance.now() }; speedX = speedY = 0;
-  canvas.style.cursor = "grabbing";
+  drag = { x: e.clientX, y: e.clientY, sx: e.clientX, sy: e.clientY, t: performance.now(), turning, moved: false };
+  speedX = speedY = 0;
 });
 canvas.addEventListener("pointermove", e => {
   if (!drag) return;
-  const dx = (e.clientX - drag.x) * .006, dy = (e.clientY - drag.y) * .006, now = performance.now();
-  const dt = Math.max(8, now - drag.t) / 1000;
-  yaw += dx; pitch = Math.max(-1.45, Math.min(1.45, pitch + dy));
-  speedX = dx / dt; speedY = dy / dt; drag = { x: e.clientX, y: e.clientY, t: now }; touched = now;
+  const now = performance.now();
+  drag.moved ||= Math.hypot(e.clientX - drag.sx, e.clientY - drag.sy) > 5;
+  if (!drag.moved) return;
+  canvas.style.cursor = "grabbing";
+  if (drag.turning) {
+    const dx = (e.clientX - drag.x) * .006 / Math.sqrt(zoom), dy = (e.clientY - drag.y) * .006 / Math.sqrt(zoom);
+    const dt = Math.max(8, now - drag.t) / 1000;
+    yaw += dx; pitch = Math.max(-1.45, Math.min(1.45, pitch + dy));
+    speedX = dx / dt; speedY = dy / dt;
+  } else {
+    panned[0] += (e.clientX - drag.x) * 2 / canvas.clientWidth; panned[1] -= (e.clientY - drag.y) * 2 / canvas.clientHeight;
+  }
+  following = false; drag.x = e.clientX; drag.y = e.clientY; drag.t = now; touched = now;
 });
-const release = () => {
+const release = e => {
+  if (drag && !drag.moved && !drag.turning && e.type === "pointerup") choose(e);
   if (drag && performance.now() - drag.t > 90) speedX = speedY = 0;
   drag = null; canvas.style.cursor = "";
 };
@@ -331,10 +404,49 @@ canvas.addEventListener("pointercancel", release);
 canvas.addEventListener("lostpointercapture", release);
 canvas.addEventListener("wheel", e => {
   e.preventDefault();
+  if (floating) return;                   // floating: the window resizes instead
   const turn = e.deltaY * (e.deltaMode === 1 ? 33 : 1);
-  wanted = Math.max(.3, Math.min(6, wanted * Math.exp(turn * .0012)));
+  wanted = Math.max(.5, Math.min(14, wanted * Math.exp(-turn * .0014)));
+  mouse = screenPoint(e); following = false; touched = performance.now(); speedX = speedY = 0;
 }, { passive: false });
-canvas.addEventListener("dblclick", () => { wanted = HOME.dist; pitch = HOME.pitch; speedX = speedY = 0; });
+function reset() { wanted = 1; pitch = HOME.pitch; speedX = speedY = 0; following = false; if (selected) onPart(null); }
+canvas.addEventListener("dblclick", e => { if (!floating) { const p = screenPoint(e); if (!inside(p)) reset(); } else pitch = HOME.pitch; });
+addEventListener("keydown", e => { if (e.key === "Home") reset(); });
+document.getElementById("reset")?.addEventListener("click", reset);
+
+// ---------- the parts you can click ----------
+const tags = {};
+let focal = [1, 1];
+function place(p) {                       // where a point inside her shows up on screen (like the shader)
+  const lungs = 1 + .04 * Math.sin(breath - len(p) * 1.8) + .11 * voiceSize;
+  const x = p[0] * lungs, y = p[1] * lungs, z = p[2] * lungs;
+  const c = Math.cos(yaw), s = Math.sin(yaw), a = Math.cos(pitch), b = Math.sin(pitch);
+  const qx = x * c + z * s, qz = z * c - x * s, vy = y * a - qz * b, vz = y * b + qz * a - dist;
+  return [qx * focal[0] / -vz + panned[0], vy * focal[1] / -vz + panned[1] + covered - header];
+}
+const pixels = (a, b) => Math.hypot((a[0] - b[0]) * canvas.clientWidth, (a[1] - b[1]) * canvas.clientHeight) / 2;
+const inside = p => pixels(p, place([0, 0, 0])) < focal[1] * 1.08 / dist * canvas.clientHeight / 2;
+function choose(e) {
+  if (floating) return;
+  const p = screenPoint(e);
+  const near = Object.keys(PLACES).map(k => [k, pixels(p, place(PLACES[k]))]).sort((a, b) => a[1] - b[1])[0];
+  if (!inside(p) && near[1] > 40) { if (selected) onPart(null); return; }
+  onPart(near[0]); following = true; wanted = Math.max(wanted, 2.6); touched = performance.now();
+  mouse = p;
+}
+let followed = null;
+function showTags() {
+  const holder = document.getElementById("tags");
+  for (const part of parts) {
+    if (!PLACES[part.key]) continue;
+    const tag = tags[part.key] ||= holder.appendChild(document.createElement("span"));
+    const p = place(PLACES[part.key]);
+    tag.textContent = part.name;
+    tag.style.left = `${(p[0] + 1) / 2 * canvas.clientWidth}px`; tag.style.top = `${(1 - p[1]) / 2 * canvas.clientHeight}px`;
+    tag.hidden = !showParts && selected !== part.key;
+    tag.classList.toggle("on", selected === part.key || act[partCell[part.key]] > .5);
+  }
+}
 canvas.addEventListener("webglcontextlost", e => e.preventDefault());
 canvas.addEventListener("webglcontextrestored", () => location.reload());
 
@@ -411,37 +523,78 @@ function draw(stamp) {
   for (const k in look) look[k] += (goal[k] - look[k]) * Math.min(1, dt * 3);
   voiceSize += (level - voiceSize) * Math.min(1, dt * 14); level *= Math.exp(-dt * 3);
   time += dt; flow += dt * (.5 + look.spin * 3); breath += look.breath * dt;
-  dist += (wanted - dist) * Math.min(1, dt * 7);
+  const liftBefore = covered - header, sizeBefore = focal[1];
+  zoom += (wanted - zoom) * Math.min(1, dt * 7);
+  // At normal size she sits above the chat. Zoom in and the chat fades, so she gets the whole window
+  const dock = floating ? null : document.getElementById("dock");
+  const room = dock && wanted < 1.15 ? Math.min(.5, dock.offsetHeight / Math.max(1, innerHeight)) : 0;
+  covered += (room - covered) * Math.min(1, dt * 5);
+  header += ((room && 60 / Math.max(1, innerHeight)) - header) * Math.min(1, dt * 5);   // the status text on top
+  document.body.classList.toggle("zoomed", wanted >= 1.15);
+  if (selected !== followed) { followed = selected; if (selected) { following = true; wanted = Math.max(wanted, 2.6); } }
+  if (selected && following) {            // glide to the chosen part, left of its information box
+    const p = place(PLACES[selected]), aim = innerWidth > 760 ? -320 / innerWidth : 0, k = Math.min(1, dt * 5);
+    panned[0] += (aim - p[0]) * k; panned[1] -= p[1] * k;
+  }
+  const limit = Math.max(0, zoom - 1) * 1.1 + (selected ? 1 : 0);
+  for (const i of [0, 1]) {
+    if (wanted <= 1.01 && !selected) panned[i] *= Math.exp(-dt * 6);
+    else panned[i] = Math.max(-limit - .6, Math.min(limit + .6, panned[i]));
+  }
   if (!drag) {
     yaw += speedX * dt; pitch = Math.max(-1.45, Math.min(1.45, pitch + speedY * dt));
     speedX *= Math.exp(-dt * 3); speedY *= Math.exp(-dt * 3);
     // she turns by herself again a moment after you let go (slower when you are close)
-    if (performance.now() - touched > 1500) yaw += look.spin * dt * Math.min(1, dist / HOME.dist);
+    if (!selected && zoom < 1.4 && performance.now() - touched > 1500) yaw += look.spin * dt;   // holds still while you look
+  }
+  while (fired.length) {                    // a part just did something: its nerves flash
+    const cell = partCell[fired.shift()];
+    if (cell !== undefined) { act[cell] = 1; for (let i = 0; i < 4; i++) send(cell, 5); }
   }
   const sparkCount = think(dt, look);
-  const w = canvas.width, h = canvas.height, f = 2.45;
-  const close = Math.max(0, Math.min(1, (HOME.dist - dist) / 2.8));
+  const grown = Math.min(MAX_WEB, nerves);
+  if (!webCount) webCount = grown;
+  if (grown > webCount) { newFrom = webCount; newFor = 4; }
+  if (grown < webCount) newFor = 0;
+  webCount = grown; newFor = Math.max(0, newFor - dt);
+  const w = canvas.width, h = canvas.height, f = 2.45 * zoom * Math.max(.4, Math.min(1, (1 - covered - header) / .83));
+  const close = Math.max(0, Math.min(1, (zoom - 1) / 4));
+  focal = [f * Math.min(w, h) / w, f * Math.min(w, h) / h];
+  // zooming keeps whatever is under the mouse where it is
+  if (!following && wanted > 1.01 && Math.abs(wanted - zoom) > .001 && sizeBefore !== 1) {
+    const grow = focal[1] / sizeBefore, lifted = covered - header, centre = [panned[0], panned[1] + liftBefore];
+    panned[0] = mouse[0] + (centre[0] - mouse[0]) * grow;
+    panned[1] = mouse[1] + (centre[1] - mouse[1]) * grow - lifted;
+  }
 
   gl.bindFramebuffer(gl.FRAMEBUFFER, scene.frame); gl.viewport(0, 0, w, h);
   gl.clearColor(0, 0, 0, 1); gl.clear(gl.COLOR_BUFFER_BIT);
   gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE);
   for (const [p, draws] of [
-    [lineProgram, [[lineShape, gl.TRIANGLES, lineShape.count]]],
+    [lineProgram, [[lineShape, gl.TRIANGLES, lineShape.count], [webShape, gl.TRIANGLES, webCount * WEB_PIECES * 6]]],
     [dotProgram, [[dotShape, gl.POINTS, dotShape.count], [sparkShape, gl.POINTS, sparkCount]]]]) {
     p.use();
     const values = { yaw, pitch, dist, time, flow, breath, wave: look.wave, voice: voiceSize,
-      light: look.light * (1 - .3 * close) };
+      light: look.light * (1 - .3 * close), lift: covered - header };
     for (const k in values) gl.uniform1f(p.at(k), values[k]);
-    gl.uniform2f(p.at("focal"), f * Math.min(w, h) / w, f * Math.min(w, h) / h);
+    gl.uniform2f(p.at("focal"), focal[0], focal[1]);
+    gl.uniform2f(p.at("pan"), panned[0], panned[1]);
     gl.uniform2f(p.at("screen"), w, h);
     gl.uniform1fv(p.at("act[0]"), act);
+    const thin = Math.pow(BASE_WEB / Math.max(BASE_WEB, webCount), .65);  // more nerves, each a bit fainter
     for (const [shape, mode, count] of draws) {
+      gl.uniform1f(p.at("light"), values.light * (shape === webShape ? thin : 1));
       gl.bindVertexArray(shape.vao);
       if (shape === sparkShape) {
         gl.bindBuffer(gl.ARRAY_BUFFER, shape.buffer);
         gl.bufferSubData(gl.ARRAY_BUFFER, 0, sparkData, 0, count * 8);
       }
       gl.drawArrays(mode, 0, count);
+      if (shape === webShape && newFor > 0) {            // brand new nerves glow for a moment
+        gl.uniform1f(p.at("light"), values.light * thin * (2 + 5 * newFor));
+        gl.drawArrays(mode, newFrom * WEB_PIECES * 6, (webCount - newFrom) * WEB_PIECES * 6);
+        gl.uniform1f(p.at("light"), values.light);
+      }
     }
   }
   gl.disable(gl.BLEND); gl.bindVertexArray(empty); gl.activeTexture(gl.TEXTURE0);
@@ -457,7 +610,9 @@ function draw(stamp) {
   gl.uniform1f(mixProgram.at("glow"), GLOW * (.55 + .3 * voiceSize));
   gl.drawArrays(gl.TRIANGLES, 0, 3);
   gl.activeTexture(gl.TEXTURE0);
+  if (!floating) showTags();
 }
+let webCount = 0, newFrom = 0, newFor = 0;
 resize();
 requestAnimationFrame(draw);
 })();

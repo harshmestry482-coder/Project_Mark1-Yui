@@ -7,6 +7,7 @@ import time
 
 import ollama
 
+import anatomy
 import bus
 import config
 
@@ -67,6 +68,7 @@ class Learner:
         lesson = result.get("lesson", "").strip()
         if lesson and version == self.memory.version:
             self.memory.remember("lesson", lesson)
+            anatomy.note("learning", f"Learned: {lesson}")
             bus.notice(f"Lesson saved: {lesson}")
 
     def _compress(self, rows):
@@ -81,3 +83,4 @@ class Learner:
         if not result.get("summary", "").strip():
             raise ValueError("the model returned an empty summary")
         self.memory.compress(rows, result["summary"], result.get("facts", [])[:5], version)
+        anatomy.note("learning", f"Compressed {len(rows)} old messages into a summary")

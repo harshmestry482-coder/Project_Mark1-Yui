@@ -10,6 +10,7 @@ import sounddevice as sd
 from faster_whisper import WhisperModel
 from faster_whisper.vad import VadOptions, get_speech_timestamps
 
+import anatomy
 import bus
 import config
 from speaker import VoiceID
@@ -51,10 +52,12 @@ class Ears:
         self.stream = sd.InputStream(samplerate=RATE, channels=1, dtype="float32", device=config.MIC_DEVICE,
                                      blocksize=BLOCK, callback=self._capture)
         self.stream.start()
+        self.model_name = config.WHISPER_MODEL
         try:
-            bus.notice("Mic in use: " + sd.query_devices(config.MIC_DEVICE, kind="input")["name"])
+            self.mic_name = sd.query_devices(config.MIC_DEVICE, kind="input")["name"]
+            bus.notice("Mic in use: " + self.mic_name)
         except Exception:
-            pass
+            self.mic_name = "unknown"
         print("Stay quiet for one second while I check the room noise...")
         levels = [self._level(self.blocks.get(timeout=5)) for _ in range(33)]
         self.floor = float(np.median(levels))
@@ -131,6 +134,7 @@ class Ears:
             score = max(s for _, s in judged.values())
         if not keep:
             print(f"(Ignored another voice, match {score:.2f})")
+            anatomy.note("hearing", f"Ignored another voice (match {score:.2f})")
             return None
         return np.concatenate(keep)
 
@@ -143,9 +147,15 @@ class Ears:
                 audio, language=language, beam_size=config.BEAM_SIZE, vad_filter=True,
                 condition_on_previous_text=False, hotwords=config.AI_NAME)
         segments, info = run(allowed[0] if len(allowed) == 1 else None)
+        self.language = info.language
         if info.language not in allowed:  # e.g. Hindi mistaken for Urdu
             chances = dict(info.all_language_probs or [])
-            segments, _ = run(max(allowed, key=lambda name: chances.get(name, 0)))
+            self.language = max(allowed, key=lambda name: chances.get(name, 0))
+            segments, _ = run(self.language)
+        elif info.language != "en" and "en" in allowed and \
+                getattr(info, "language_probability", 1.0) < config.LANGUAGE_SURE:
+            self.language = "en"  # a short or unclear sentence is most likely English
+            segments, _ = run("en")
         return segments
 
     def understand(self, audio):
@@ -153,10 +163,21 @@ class Ears:
         parts = get_speech_timestamps(audio, VadOptions(
             threshold=0.6, min_speech_duration_ms=200, min_silence_duration_ms=300, speech_pad_ms=150))
         if not parts:
-            return ""  # not human speech
+            anatomy.note("hearing", "Heard a noise that wasn't speech")
+            return ""
         audio = self._only_mine([audio[p["start"]:p["end"]] for p in parts])
         if audio is None:
             return ""
-        segments = self._transcribe(audio)
-        return " ".join(s.text.strip() for s in segments
+        began = time.time()
+        segments = self._transcribe(self.louder(audio))
+        text = " ".join(s.text.strip() for s in segments
                         if s.no_speech_prob < 0.6 and s.avg_logprob > -1.1).strip()
+        anatomy.note("hearing", f'Heard ({self.language}, {time.time() - began:.1f} s): "{text}"' if text
+                     else "Heard speech, but couldn't make out the words")
+        return text
+
+    @staticmethod
+    def louder(audio):
+        """Quiet recordings are turned up, which helps Whisper understand them."""
+        peak = float(np.max(np.abs(audio))) if len(audio) else 0.0
+        return audio * min(0.8 / peak, 12.0) if 0 < peak < 0.8 else audio

@@ -6,6 +6,7 @@ import json
 import os
 import re
 import subprocess
+import time
 from ctypes import wintypes
 from pathlib import Path, PureWindowsPath
 
@@ -18,9 +19,14 @@ KEYS = {"enter": [13], "tab": [9], "escape": [27], "space": [32], "backspace": [
         "up": [38], "down": [40], "left": [37], "right": [39], "page up": [33], "page down": [34],
         "ctrl+a": [17, 65], "ctrl+c": [17, 67], "ctrl+v": [17, 86], "ctrl+s": [17, 83],
         "ctrl+z": [17, 90], "ctrl+f": [17, 70], "ctrl+t": [17, 84], "ctrl+l": [17, 76],
+        "ctrl+n": [17, 78], "ctrl+w": [17, 87], "alt+f4": [18, 115],
         "play pause": [179], "next track": [176], "previous track": [177],
         "volume up": [175], "volume down": [174], "mute": [173]}
 _apps = None
+last_app = ""  # the app she opened most recently
+BUILT_IN = {"settings": ("Settings", "ms-settings:"), "fileexplorer": ("File Explorer", "explorer.exe"),
+            "files": ("File Explorer", "explorer.exe"), "thispc": ("File Explorer", "explorer.exe"),
+            "mycomputer": ("File Explorer", "explorer.exe")}
 
 
 def need_windows():
@@ -71,30 +77,95 @@ def start_menu():
     return {i["Name"]: i["AppID"] for i in items}
 
 
+def refresh_apps():
+    """Read the app list again, for things installed while she was running."""
+    global _apps
+    _apps = None
+
+
 def find_app(wanted):
     """Returns (name, id) for the best match, or (None, similar names)."""
     apps = installed_apps()
     clean = lambda s: re.sub(r"[^a-z0-9]", "", s.lower())
-    target = clean(config.APP_NICKNAMES.get(wanted.lower().strip(), wanted))
+    wanted = " ".join(wanted.lower().split())
+    words = [w for w in config.APP_NICKNAMES.get(wanted, wanted).split()
+             if w not in ("the", "my", "app", "application", "software", "game", "browser")] or wanted.split()
+    short = " ".join(words)
+    short = config.APP_NICKNAMES.get(short, short)
+    target = clean(short)
     if not target:
         return None, []
-    for test in (lambda n: n == target, lambda n: n.startswith(target), lambda n: target in n):
-        found = sorted((name for name in apps if test(clean(name))), key=len)
+    tests = [lambda n: clean(n) == target, lambda n: clean(n).startswith(target)]
+    if len(target) >= 3:
+        tests += [lambda n: target in clean(n),
+                  lambda n: all(clean(w) in clean(n) for w in short.split())]
+    for test in tests:
+        found = sorted((name for name in apps if test(name)), key=len)
         if found:
             return found[0], apps[found[0]]
-    names = {clean(n): n for n in apps}
-    close = difflib.get_close_matches(target, names, n=3, cutoff=0.6)
-    if close and difflib.SequenceMatcher(None, target, close[0]).ratio() > 0.82:
-        return names[close[0]], apps[names[close[0]]]
-    return None, [names[c] for c in close]
+    if target in BUILT_IN:
+        return BUILT_IN[target]
+
+    def likeness(name):  # allows for misheard names, such as "spotifi"
+        pieces = [clean(name)] + [clean(w) for w in name.split() if len(w) >= 4]
+        return max(difflib.SequenceMatcher(None, target, piece).ratio() for piece in pieces)
+    ranked = sorted(apps, key=lambda name: (-likeness(name), len(name)))
+    if ranked and likeness(ranked[0]) > 0.82:
+        return ranked[0], apps[ranked[0]]
+    return None, [name for name in ranked[:3] if likeness(name) >= 0.6]
 
 
 def launch(app_id):
     need_windows()
-    if app_id.lower().endswith((".lnk", ".url")):
-        os.startfile(app_id)  # a shortcut file
+    if "://" in app_id or app_id.endswith(":") or app_id.lower().endswith((".lnk", ".url")):
+        os.startfile(app_id)  # a shortcut, game link or settings page
+    elif app_id == "explorer.exe":
+        subprocess.Popen([app_id])
     else:
-        subprocess.Popen(["explorer.exe", "shell:AppsFolder\\" + app_id])
+        try:
+            os.startfile("shell:AppsFolder\\" + app_id)
+        except OSError:
+            subprocess.Popen(["explorer.exe", "shell:AppsFolder\\" + app_id])
+
+
+def focus(app_name, seconds=8):
+    """Brings that app's window to the front, waiting for it to appear. True if it worked."""
+    need_windows()
+    user = ctypes.WinDLL("user32")
+    callback = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    user.EnumWindows.argtypes = [callback, wintypes.LPARAM]
+    for function in (user.IsWindowVisible, user.IsIconic, user.SetForegroundWindow):
+        function.argtypes = [wintypes.HWND]
+    user.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+    user.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+    user.GetForegroundWindow.restype = wintypes.HWND
+    wanted = [app_name.lower()] + [w for w in app_name.lower().split()[-1:] if len(w) >= 4]
+    own = {config.AI_NAME.lower(), config.AI_NAME.lower() + " mini"}
+    end = time.time() + seconds
+    while True:
+        windows = []
+
+        def look(handle, _):
+            title = ctypes.create_unicode_buffer(300)
+            if user.IsWindowVisible(handle):
+                user.GetWindowTextW(handle, title, 300)
+                if title.value and title.value.lower() not in own:
+                    windows.append((handle, title.value.lower()))
+            return True
+        user.EnumWindows(callback(look), 0)
+        for word in wanted:
+            for handle, title in windows:
+                if word in title:
+                    if user.IsIconic(handle):
+                        user.ShowWindow(handle, 9)  # restore
+                    user.keybd_event(18, 0, 0, 0)   # tapping Alt lets Windows switch windows
+                    user.keybd_event(18, 0, 2, 0)
+                    user.SetForegroundWindow(handle)
+                    time.sleep(0.4)
+                    return user.GetForegroundWindow() == handle
+        if time.time() > end:
+            return False
+        time.sleep(0.3)
 
 
 def active_window():
@@ -164,7 +235,7 @@ def screenshot():
     """A picture of your main screen, kept in memory only."""
     from PIL import ImageGrab
     image = ImageGrab.grab()
-    image.thumbnail((1600, 1000))
+    image.thumbnail((1280, 800))  # smaller pictures are read much faster
     out = io.BytesIO()
     image.convert("RGB").save(out, "JPEG", quality=85)
     return out.getvalue()

@@ -8,15 +8,60 @@
   * { box-sizing: border-box; margin: 0; }
   html, body { height: 100%; background: #050508; color: #d8f1ff; font: 15px "Segoe UI", sans-serif; overflow: hidden; }
   body { display: flex; flex-direction: column; }
-  #stage { flex: 1; min-height: 0; position: relative; }
+  #stage { position: fixed; inset: 0; }   /* her body fills the whole window */
+  #dock { position: fixed; left: 0; right: 0; bottom: 0; }
+  #log, #hint, #form { transition: opacity .35s; }
+  .zoomed #log, .zoomed #hint, .chatoff #log { opacity: 0; pointer-events: none; }
+  .zoomed #form { opacity: .25; }
+  .zoomed #form:hover, .zoomed #form:focus-within { opacity: 1; }
+  .chatoff #log { height: 0; }
+  #gear { position: fixed; top: 10px; left: 12px; z-index: 3; font-size: 13px; padding: 7px 14px; }
+  #panel { position: fixed; top: 0; bottom: 0; left: 0; z-index: 4; width: min(320px, 92%); overflow-y: auto;
+    background: #080d14; color-scheme: dark; border-right: 1px solid #1e3a4d; padding: 14px 16px 30px; }
+  #panel[hidden] { display: none; }
+  #panel header { display: flex; justify-content: space-between; align-items: center; }
+  #panel h2 { font-size: 11px; letter-spacing: .18em; text-transform: uppercase; color: #6fb9dd; margin: 20px 0 4px; }
+  #panel label { display: block; margin: 12px 0 0; font-size: 13px; }
+  #panel label small { display: block; color: #6f8494; font-size: 11px; margin-top: 3px; }
+  #panel select { font: inherit; color: inherit; background: #0c131b; border: 1px solid #1e3a4d; }
+  #panel input, #panel select { width: 100%; margin-top: 5px; border-radius: 10px; padding: 7px 10px; font-size: 13px; }
+  #panel input[type=range] { padding: 0; accent-color: #4cc3ff; }
+  #panel input[type=checkbox] { width: auto; margin: 0 8px 0 0; accent-color: #4cc3ff; }
+  #panel output { float: right; color: #6f8494; }
+  #panel .danger { width: 100%; margin-top: 10px; font-size: 13px; }
+  #panel .danger.sure { border-color: #ff7a7a; color: #ff9a9a; }
+  #count { position: absolute; top: 52px; width: 100%; text-align: center; color: #8fd4f5; font-size: 12px; pointer-events: none; }
+  .zoomed #count { opacity: .55; }
+  #reset { position: fixed; top: 10px; right: 12px; z-index: 3; font-size: 13px; padding: 7px 14px; display: none; }
+  .zoomed #reset { display: block; }  .mini #reset { display: none !important; }
+  #tags { position: absolute; inset: 0; overflow: hidden; pointer-events: none; }
+  #tags span { position: absolute; transform: translate(-6px, -50%); white-space: nowrap; font-size: 11px; color: #cfefff;
+    text-shadow: 0 0 4px #000, 0 0 8px #000; opacity: .75; }
+  #tags span::before { content: ""; display: inline-block; width: 8px; height: 8px; margin: 0 5px 0 2px; border-radius: 50%;
+    border: 1px solid #8fe0ff; box-shadow: 0 0 8px #4cc3ff; }
+  #tags span.on { opacity: 1; color: #fff; }
+  #tags span.on::before { background: #fff; }
+  #inspect { position: fixed; top: 0; bottom: 0; right: 0; z-index: 4; width: min(320px, 92%); overflow-y: auto; text-align: left;
+    background: rgba(6,10,16,.93); border-left: 1px solid #1e3a4d; padding: 14px 16px 30px; font-size: 13px; line-height: 1.45; }
+  #inspect[hidden] { display: none; }
+  #inspect header { display: flex; justify-content: space-between; align-items: center; font-size: 16px; }
+  #inspect h2 { font-size: 11px; letter-spacing: .18em; text-transform: uppercase; color: #6fb9dd; margin: 18px 0 6px; }
+  #inspect dl { display: grid; grid-template-columns: auto 1fr; gap: 3px 12px; }
+  #inspect dt { color: #6f8494; } #inspect dd { text-align: right; overflow-wrap: anywhere; }
+  #inspect li { list-style: none; text-align: left; margin: 5px 0; overflow-wrap: anywhere; } #inspect li small { color: #6f8494; margin-right: 6px; }
+  #partList { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 12px; }
+  #partList button { font-size: 11px; padding: 3px 9px; }
+  #partList button.on { border-color: #4cc3ff; background: #12384f; }
+  #files { color: #6f8494; font-size: 12px; margin-top: 4px; }
+  #saved { color: #ffb86b; font-size: 12px; min-height: 16px; margin-top: 8px; }
   canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
   #status { position: absolute; top: 14px; width: 100%; text-align: center; color: #6fb9dd; letter-spacing: .2em; font-size: 12px; text-transform: uppercase; }
-  #hint { position: absolute; bottom: 6px; width: 100%; text-align: center; color: #44687d; font-size: 12px; pointer-events: none; }
-  canvas { touch-action: none; cursor: grab; mask-image: linear-gradient(transparent, #000 7%, #000 88%, transparent); }
+  #hint { position: absolute; top: 34px; width: 100%; text-align: center; color: #44687d; font-size: 12px; pointer-events: none; }
+  canvas { touch-action: none; cursor: grab; }
   #log { height: 22vh; overflow-y: auto; width: min(720px, 100% - 32px); margin: 0 auto; }
   #log { scrollbar-width: none; }          /* no scroll bar, the mouse wheel still scrolls */
   #log::-webkit-scrollbar { display: none; }
-  #log p { margin: 6px 0; line-height: 1.45; text-align: center; }
+  #log p { margin: 6px 0; line-height: 1.45; text-align: center; text-shadow: 0 0 4px #000, 0 0 8px #000; }
   #log .user { color: #6f8494; }
   #log .notice { color: #ffb86b; font-size: 13px; }
   #log .sources { font-size: 12px; color: #6f8494; }
@@ -30,35 +75,57 @@
   button { cursor: pointer; }
   button:hover, input:focus { border-color: #4cc3ff; outline: none; }
   button:disabled { opacity: .4; cursor: default; }
-  #mini { display: none; }
   /* the small floating body */
   body.mini, html.mini { background: transparent; }
-  .mini #form, .mini #status, .mini #hint { display: none !important; }
-  .mini #log { height: auto; max-height: 58px; width: 100%; padding: 0 8px; font-size: 12px; }
+  .mini #form, .mini #status, .mini #hint, .mini #gear, .mini #panel, .mini #inspect, .mini #tags, .mini #count { display: none !important; }
+  .mini #stage { position: relative; inset: auto; flex: 1; min-height: 0; }
+  .mini #dock { position: static; }
+  .mini #log { margin-bottom: 8px; }
+  .mini #log { opacity: 1; pointer-events: auto; height: auto; max-height: 58px; width: 100%; padding: 0 8px; font-size: 12px; }
   .mini #log p { display: none; }
   .mini #log p.latest { display: block; background: rgba(5,5,12,.82); border-radius: 12px; padding: 5px 9px; margin: 2px 0;
     max-height: 52px; overflow: hidden; }
   .mini #confirm { background: rgba(5,5,12,.92); border-radius: 14px; font-size: 12px; padding: 6px; }
   .mini #detail { max-height: 34px; overflow: hidden; }
   .mini #log:has(+ #confirm:not([hidden])) { display: none; }  /* don't show the question twice */
-  .mini #mini { display: flex; justify-content: center; gap: 6px; padding: 4px; }
   .mini button { font-size: 12px; padding: 4px 10px; background: rgba(12,19,27,.9); }
 </style>
 </head>
 <body>
-<div id="stage"><canvas id="body" aria-label="Neural body"></canvas><div id="status">connecting</div><div id="hint">Right-drag to rotate · Scroll to zoom · Double-click to reset</div></div>
+<div id="stage"><canvas id="body" aria-label="Neural body"></canvas><div id="status">connecting</div><div id="tags"></div><div id="count"></div><div id="hint">Click a part · Left-drag move · Right-drag rotate · Scroll to zoom</div></div>
+<button id="gear" type="button" aria-expanded="false">&#9881; Settings</button>
+<aside id="panel" aria-label="Settings" hidden>
+  <header><strong>Settings</strong><button id="closePanel" type="button">Close</button></header>
+  <div id="saved" role="status"></div>
+  <div id="fields"></div>
+  <h2>Memory</h2>
+  <button type="button" class="danger" data-clear="history">Clear chat history</button>
+  <button type="button" class="danger" data-clear="all">Erase all memory</button>
+</aside>
+<button id="reset" type="button">Reset view</button>
+<aside id="inspect" aria-label="Part of her body" hidden>
+  <header><strong id="partName"></strong><button id="closePart" type="button">Close</button></header>
+  <div id="partList"></div>
+  <h2>What it does</h2><p id="does"></p>
+  <h2>How it works</h2><p id="how"></p><div id="files"></div>
+  <h2>Right now</h2><dl id="numbers"></dl>
+  <h2>Recent activity</h2><ul id="recent"></ul>
+</aside>
+<div id="dock">
 <div id="log" aria-live="polite"></div>
 <div id="confirm" hidden><span id="question"></span><button id="allow" type="button">Allow</button><button id="deny" type="button">Deny</button><span id="detail"></span></div>
-<div id="mini"><button id="miniMic" type="button">Mic</button><button id="expand" type="button">Expand</button><button id="miniStop" type="button">Stop</button></div>
 <form id="form" autocomplete="off">
   <input id="text" placeholder="Type, or just talk" autofocus>
   <button type="button" id="mic" disabled>Mic</button>
   <button type="button" id="stop">Stop</button>
   <button>Send</button>
 </form>
+</div>
 <script>
 const $ = id => document.getElementById(id);
 const token = new URLSearchParams(location.search).get("token");
+let parts = [], stats = {}, selected = null, nerves = 5000, showParts = true;
+const fired = [], doings = {};          // body.js reads these
 let mood = "loading", level = 0, reply = null, name = "Maya";
 const MINI = new URLSearchParams(location.search).has("mini");
 if (MINI) { document.documentElement.classList.add("mini"); document.body.classList.add("mini"); }
@@ -85,7 +152,7 @@ function caption(p) {  // the floating body shows only the newest line, then hid
 const source = new EventSource("/events?token=" + encodeURIComponent(token));
 source.onmessage = e => {
   const m = JSON.parse(e.data);
-  if (m.type === "hello") { $("confirm").hidden = true; name = m.name; document.title = name; $("text").placeholder = `Type to ${name}, or just talk`; $("log").textContent = ""; reply = null; }
+  if (m.type === "hello") { $("confirm").hidden = true; name = m.name; document.title = name; $("text").placeholder = `Type to ${name}, or just talk`; $("log").textContent = ""; reply = null; for (const k in doings) delete doings[k]; }
   if (m.type === "state") { mood = m.name; $("status").textContent = m.name === "loading" ? "waking up" : m.name; }
   if (m.type === "level") level = Math.min(1, m.value * 7);
   if (m.type === "user") line("user", m.text);
@@ -95,7 +162,17 @@ source.onmessage = e => {
     reply.textContent += m.text + " "; caption(reply); $("log").scrollTop = $("log").scrollHeight;
   }
   if (m.type === "notice") line("notice", m.text);
+  if (m.type === "clear") { $("log").textContent = ""; reply = null; for (const k in doings) delete doings[k]; showPart(); }
   if (m.type === "activity") $("status").textContent = m.text;
+  if (m.type === "settings") showSettings(m.fields);
+  if (m.type === "anatomy") { parts = m.parts; showPart(); }
+  if (m.type === "stats") { stats = m.parts; nerves = m.nerves; $("count").textContent = `${nerves.toLocaleString("en-US")} nerves`; showPart(); }
+  if (m.type === "organ") {
+    const list = doings[m.part] ||= [];
+    list.unshift(m); list.length = Math.min(list.length, 12);
+    fired.push(m.part); if (fired.length > 30) fired.shift();
+    if (m.part === selected) showPart();
+  }
   if (m.type === "sources") {
     const p = line("sources", "Sources:");
     for (const url of m.links.filter(u => /^https?:/i.test(u))) {
@@ -107,7 +184,7 @@ source.onmessage = e => {
   }
   if (m.type === "confirm") { $("question").textContent = m.question; $("detail").textContent = m.detail; $("confirm").hidden = false; }
   if (m.type === "confirm_done") $("confirm").hidden = true;
-  if (m.type === "mic") { $("mic").disabled = !m.available; $("mic").textContent = $("miniMic").textContent = m.on ? "Mic on" : "Mic off"; }
+  if (m.type === "mic") { $("mic").disabled = !m.available; $("mic").textContent = m.on ? "Mic on" : "Mic off"; }
   if (m.type === "closed") { source.close(); window.close(); $("status").textContent = "asleep"; mood = "loading"; }
 };
 source.onerror = () => { $("status").textContent = "disconnected"; mood = "loading"; level = 0; };
@@ -120,10 +197,92 @@ $("form").onsubmit = e => {
 $("stop").onclick = () => post("/stop");
 $("allow").onclick = () => post("/answer", { yes: true });
 $("deny").onclick = () => post("/answer", { yes: false });
-$("mic").onclick = $("miniMic").onclick = () => post("/mic");
-$("miniStop").onclick = () => post("/stop");
-$("expand").onclick = () => post("/window", { mode: "full" });
-addEventListener("keydown", e => { if (e.key === "Escape") post("/stop"); });
+$("mic").onclick = () => post("/mic");
+if (MINI) $("body").addEventListener("dblclick", () => post("/window", { mode: "full" }));  // no buttons: double-click
+addEventListener("keydown", e => { if (e.key === "Escape") { if (selected) onPart(null); else post("/stop"); } });
+
+// ---------- looking inside a part of her body ----------
+function row(list, tag, text) { const e = document.createElement(tag); e.textContent = text; list.append(e); return e; }
+function onPart(key) { selected = key; if (key) togglePanel(false); showPart(); }
+function showPart() {
+  const part = parts.find(p => p.key === selected);
+  $("inspect").hidden = !part;
+  if (!part) return;
+  if ($("partList").children.length !== parts.length) {
+    $("partList").textContent = "";
+    for (const p of parts) { const b = row($("partList"), "button", p.name); b.type = "button"; b.dataset.key = p.key; b.onclick = () => onPart(p.key); }
+  }
+  for (const b of $("partList").children) b.classList.toggle("on", b.dataset.key === selected);
+  $("partName").textContent = part.name; $("does").textContent = part.does; $("how").textContent = part.how;
+  $("files").textContent = "Code: " + part.files;
+  $("numbers").textContent = ""; $("recent").textContent = "";
+  for (const [label, value] of stats[selected] || []) { row($("numbers"), "dt", label); row($("numbers"), "dd", value); }
+  for (const d of doings[selected] || []) { const li = row($("recent"), "li", ""); row(li, "small", d.at); li.append(d.text); }
+  if (!(doings[selected] || []).length) row($("recent"), "li", "Nothing yet since she started.");
+}
+$("closePart").onclick = () => onPart(null);
+
+// ---------- settings (the list comes from settings.py) ----------
+const controls = {};
+function showSettings(fields) {
+  let section = "";
+  for (const f of fields) {
+    if (!controls[f.key]) {
+      if (f.section !== section) { const h = document.createElement("h2"); h.textContent = f.section; $("fields").append(h); }
+      const label = document.createElement("label"), box = document.createElement(f.type === "choice" ? "select" : "input");
+      box.id = "set-" + f.key;
+      if (f.type === "choice") f.options.forEach(([, text], i) => box.add(new Option(text, i)));
+      else box.type = { text: "text", range: "range", bool: "checkbox" }[f.type];
+      if (f.type === "range") Object.assign(box, { min: f.min, max: f.max, step: f.step });
+      if (f.type === "text") box.maxLength = f.max;
+      const out = document.createElement("output");
+      if (f.type === "bool") label.append(box, f.label); else label.append(f.label, out, box);
+      if (f.note) { const small = document.createElement("small"); small.textContent = f.note; label.append(small); }
+      $("fields").append(label);
+      const c = controls[f.key] = { box, out, field: f };
+      box.oninput = () => { if (f.type === "range") out.textContent = box.value; };
+      box.onchange = () => {
+        const value = f.type === "bool" ? box.checked : f.type === "range" ? Number(box.value)
+          : f.type === "choice" ? c.field.options[box.value][0] : box.value;
+        post("/settings", { values: { [f.key]: value } });
+        $("saved").textContent = f.restart ? "Saved. Restart to use it." : "Saved.";
+      };
+    }
+    section = f.section;
+    const c = controls[f.key]; c.field = f;
+    if (f.type === "bool") c.box.checked = f.value;
+    else if (f.type === "choice") c.box.value = f.options.findIndex(o => JSON.stringify(o[0]) === JSON.stringify(f.value));
+    else if (document.activeElement !== c.box || f.type === "range") c.box.value = f.value;
+    if (f.type === "range") c.out.textContent = f.value;
+    if (f.key === "SHOW_CHAT") document.body.classList.toggle("chatoff", !f.value && !MINI);
+    if (f.key === "SHOW_PARTS") showParts = f.value;
+    if (f.key === "BODY_HUE") $("body").style.filter = f.value ? `hue-rotate(${f.value}deg)` : "";
+    if (f.key === "AI_NAME") { name = f.value; document.title = name; $("text").placeholder = `Type to ${name}, or just talk`; }
+  }
+}
+function togglePanel(open) { if (open && selected) onPart(null); $("panel").hidden = !open; $("gear").setAttribute("aria-expanded", open); $("saved").textContent = ""; }
+$("gear").onclick = () => togglePanel(true);
+$("closePanel").onclick = () => togglePanel(false);
+for (const button of document.querySelectorAll("[data-clear]")) {
+  const words = button.textContent;
+  const rest = () => { button.classList.remove("sure"); button.textContent = words; };
+  button.onclick = () => {
+    if (!button.classList.contains("sure")) {        // two clicks, so nothing is erased by accident
+      button.classList.add("sure"); button.textContent = "Click again to confirm";
+      setTimeout(rest, 4000); return;
+    }
+    post("/memory", { what: button.dataset.clear }); rest(); $("saved").textContent = "Done.";
+  };
+}
+if (MINI) {          // the mouse wheel makes the floating body bigger or smaller
+  let turned = 0, timer = 0;
+  addEventListener("wheel", e => {
+    e.preventDefault(); turned += e.deltaY * (e.deltaMode === 1 ? 33 : 1);
+    timer ||= setTimeout(() => {
+      post("/window", { resize: Math.max(-200, Math.min(200, Math.round(-turned * .4))) }); turned = timer = 0;
+    }, 60);
+  }, { passive: false });
+}
 
 // ---------- the neural body (see body.js) ----------
 const bodyScript = document.createElement("script");

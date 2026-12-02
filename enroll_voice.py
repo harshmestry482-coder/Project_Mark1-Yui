@@ -6,6 +6,7 @@ import numpy as np
 import sounddevice as sd
 
 import config
+import settings
 from speaker import VoiceID, profile_file
 
 SENTENCES = [
@@ -18,6 +19,7 @@ SENTENCES = [
 
 
 def main():
+    settings.load()
     if "reset" in sys.argv:
         profile_file().unlink(missing_ok=True)
         print("Old voice profile removed.")

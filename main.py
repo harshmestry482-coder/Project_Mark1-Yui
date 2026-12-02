@@ -3,21 +3,26 @@ import queue
 import re
 import threading
 import time
+import urllib.parse
+import webbrowser
 
 import ollama
 
+import anatomy
 import bus
 import commands
 import config
 import pc
+import settings
 from approval import NO, YES, Approval
 from brain import Reply, detect_mood
 from gate import Gate
 from learning import Learner
 from memory import Memory
+from tools import step_aside
 from voice import Voice
 
-BACKCHANNELS = {"yeah", "yes", "yep", "hmm", "hm", "mm", "mhm", "hm hmm", "uh huh",
+BACKCHANNELS = {"yeah", "yes", "yep", "hmm", "hm", "mm", "mhm", "mm hmm", "uh huh",
                 "ok", "okay", "right", "i see", "oh", "cool", "nice"}
 STOP_WORDS = {"wait", "stop", "hold on", "pause", "wait wait", "one second", "quiet"}
 SMALL_WORDS = {"minimize", "minimise", "go small", "float", "get small"}
@@ -34,7 +39,8 @@ class Yui:
         self.memory, self.voice = memory, voice
         self.reply = None
         self.approval = Approval()
-        self.erase_asked = False
+        self.erase_asked = False  # waiting for yes before deleting
+        self.on_yes = None
         self.learner = Learner(memory, self.speaking)
 
     def speaking(self):
@@ -63,26 +69,141 @@ class Yui:
         print(f"\n{config.AI_NAME}: ", end="", flush=True)
         self.voice.say(text)
 
-    def open_now(self, text):
-        """Opens an app you asked for right away. False means the AI model should handle it."""
-        wanted = commands.app_to_open(text)
-        if not wanted:
-            return False
-        try:
-            name, app_id = pc.find_app(wanted)
-            if not name:
-                return False
-            if config.MINIMIZE_AFTER_OPEN:
-                bus.emit("window", mode="mini")
-            pc.launch(app_id)
-            reply = f"Opening {name}."
-        except Exception as error:
-            bus.notice(f"Couldn't open the app: {error}")
-            reply = "Sorry, I couldn't open that."
+    def finish(self, text, reply):
+        """Remembers a direct order and says how it went."""
         self.memory.add("user", text)
         self.memory.add("assistant", reply)
         self.say_now(reply)
-        return True
+
+    def confirm(self, question, action, done):
+        self.erase_asked, self.on_yes = True, (action, done)
+        self.say_now(question + " Say yes to confirm.")
+
+    def clear_memory(self, what):
+        """The buttons in the settings panel (they already asked twice)."""
+        self.finish_turn()
+        self.erase_asked = False
+        if what == "all":
+            self.memory.clear()
+        else:
+            self.memory.clear_history()
+        bus.emit("clear")
+
+    def do_now(self, text):
+        """Carries out clear orders at once. Returns what is left for the AI model ("" if nothing)."""
+        first, rest = commands.split_open(text)
+        wanted = commands.app_to_open(first)
+        if wanted and not commands.action(first):
+            return self.open_now(text, first, wanted, rest)
+        order = commands.action(text)
+        if not order:
+            return text
+        kind, detail = order
+        if kind == "clear_history":
+            def clear():
+                self.memory.clear_history()
+                bus.emit("clear")
+            self.confirm("This deletes our chat history, but keeps what I know about you.", clear,
+                         "Done, the chat history is gone.")
+        elif kind == "clear_memory":
+            def clear_all():
+                self.memory.clear()
+                bus.emit("clear")
+            self.confirm("This erases all my memories.", clear_all, "Okay, I erased my memory.")
+        elif kind == "forget":
+            notes, chat = self.memory.matching(detail)
+            if notes or chat:
+                self.confirm(f"I found {len(notes) + len(chat)} saved items about {detail}.",
+                             lambda: self.memory.delete(notes, chat), "Okay, I forgot them.")
+            else:
+                self.say_now(f"I have nothing saved about {detail}.")
+        elif kind == "speed":
+            changed = settings.change("SPEED", detail)
+            bus.emit("settings", fields=settings.public())
+            self.say_now("Okay, how's this?" if changed else "That's as far as I can go.")
+        else:
+            self.finish(text, self.work(kind, detail))
+        return ""
+
+    def did(self, what):
+        anatomy.note("hands", what)
+        self.memory.grow("task")
+
+    def work(self, kind, detail):
+        """Types, presses a key or searches. Returns what to say."""
+        try:
+            if kind == "search":
+                site, query = detail
+                webbrowser.open(commands.SEARCH_PAGES[site] + urllib.parse.quote_plus(query))
+                bus.emit("window", mode="mini")
+                self.did(f"Searched {site.title()} for {query}")
+                return f"Here's {query} on {site.title()}."
+            if kind == "key" and detail not in pc.KEYS:
+                return "I can't press that key."
+            window, title, program = step_aside()
+            media = kind == "key" and detail in ("play pause", "next track", "previous track",
+                                                 "volume up", "volume down", "mute")
+            if not media and not pc.safe_to_type(title, program):
+                return "I can't type into that window. Click the app you want, then ask again."
+            if kind == "key" and detail == "alt+f4" and program == "explorer":
+                return "Click the app you want to close first."
+            if kind == "type":
+                pc.type_text(" ".join(detail.split())[:2000])
+            else:
+                pc.press(detail)
+            self.did("Typed your words" if kind == "type" else f"Pressed {detail}")
+            return "Done."
+        except Exception as error:
+            bus.notice(f"Couldn't do that: {error}")
+            return "Sorry, that didn't work."
+
+    def open_now(self, text, first, wanted, rest):
+        try:
+            name, app_id = pc.find_app(wanted)
+            if not name:
+                pc.refresh_apps()
+                name, app_id = pc.find_app(wanted)
+            site = next((s for s in commands.SITES if s == wanted), None)
+            order = commands.action(rest, site) if rest else None
+            if order and order[0] == "search" and site:
+                self.finish(text, self.work(*order))
+                return ""
+            if not name and site:
+                bus.emit("window", mode="mini")
+                webbrowser.open(commands.SITES[site])
+                name = site.title()
+            elif not name:
+                if not commands.surely_an_app(first):
+                    return text
+                similar = f" The closest are {', '.join(app_id)}." if app_id else ""
+                self.finish(text, f"I couldn't find an app called {wanted}.{similar}")
+                return ""
+            else:
+                if config.MINIMIZE_AFTER_OPEN:
+                    bus.emit("window", mode="mini")
+                pc.launch(app_id)
+                pc.last_app = name
+            self.did(f"Opened {name}")
+        except Exception as error:
+            bus.notice(f"Couldn't open the app: {error}")
+            self.finish(text, "Sorry, I couldn't open that.")
+            return ""
+        if not rest:
+            self.finish(text, f"Opening {name}.")
+            return ""
+        try:
+            front = pc.focus(name)
+            time.sleep(0.8)  # let it get ready for typing
+        except Exception as error:
+            bus.notice(f"Couldn't switch to {name}: {error}")
+            front = False
+        if not front:
+            self.finish(text, f"I opened {name}, but couldn't bring it to the front. Click it, then ask again.")
+            return ""
+        if order:
+            self.finish(text, self.work(*order))
+            return ""
+        return f"{rest} (in {name}, which you have just opened for me)"
 
     def handle(self, text):
         """Process what you said or typed. Returns False when it's time to exit."""
@@ -102,9 +223,10 @@ class Yui:
 
         if erase_asked and words in YES | NO:
             self.finish_turn()
+            action, done = self.on_yes
             if words in YES:
-                self.memory.clear()
-            self.say_now("Okay, I erased my memory." if words in YES else "Okay, I kept everything.")
+                action()
+            self.say_now(done if words in YES else "Okay, I kept everything.")
             return True
 
         if busy and words in BACKCHANNELS:
@@ -126,12 +248,8 @@ class Yui:
                 time.sleep(0.1)
             print()
             return False
-        if words == "forget everything":
-            self.erase_asked = True
-            self.say_now("This erases all my memories. Say yes to confirm.")
-            return True
-
-        if self.open_now(text):
+        text = self.do_now(text)
+        if not text:
             return True
 
         previous = self.memory.history
@@ -140,7 +258,8 @@ class Yui:
         self.voice.new_turn()
         bus.emit("reply_start")
         print(f"\n{config.AI_NAME}: ", end="", flush=True)
-        self.reply = Reply(self.memory, text, detect_mood(text), note, self.voice, self.approval)
+        self.reply = Reply(self.memory, text, detect_mood(text), note, self.voice, self.approval,
+                           look=commands.wants_screen(text))
         self.learner.notice_correction(text, previous)
         return True
 
@@ -169,6 +288,8 @@ def warm_up():
 def run(events, use_keyboard=True):
     """Start Yui and handle events until you say bye."""
     bus.state("loading")
+    settings.load()
+    bus.emit("settings", fields=settings.public())
     voice = Voice()
     yui = Yui(Memory(), voice)
     gate, started = Gate(), 0.0
@@ -190,7 +311,18 @@ def run(events, use_keyboard=True):
 
     hearing = False
     running = True
+    checked, shown = 0.0, None
     while running:
+        if time.time() - checked > 1.5:  # fresh numbers for the parts of her body
+            checked = time.time()
+            try:
+                apps = len(pc._apps) if pc._apps else "not listed yet"
+                news = anatomy.report(yui.memory, ears, voice, apps, yui.learner.jobs.qsize())
+                if news != shown:
+                    shown = news
+                    bus.emit("stats", **news)
+            except Exception as error:
+                print(f"(Couldn't read body stats: {error})")
         if yui.speaking():
             gate.touch()
         if hearing:
@@ -230,12 +362,15 @@ def run(events, use_keyboard=True):
                 elif not meant:  # you only called her
                     gate.touch()
                     yui.finish_turn()
-                    yui.say_now("Mm-hm?")
+                    if config.WAKE_REPLY:
+                        yui.say_now(config.WAKE_REPLY)
                 else:
                     print(f"\nYou (voice): {meant}")
                     running = yui.handle(meant)
             if not text:
                 voice.paused.clear()
+        elif kind == "clear":
+            yui.clear_memory(data)
         elif kind == "mic" and ears:
             ears.enabled = not ears.enabled
             bus.emit("mic", available=True, on=ears.enabled)

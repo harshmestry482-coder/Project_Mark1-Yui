@@ -20,8 +20,10 @@ FOLDER = Path(__file__).parent
 if sys.stdout is None or sys.stderr is None:
     sys.stdout = sys.stderr = open(FOLDER / "yui.log", "w", encoding="utf-8", buffering=1)
 
+import anatomy
 import bus
 import config
+import settings
 
 PORT = 8765
 TOKEN = secrets.token_urlsafe(24)  # stops other web pages from talking to Yui
@@ -29,6 +31,7 @@ events = queue.Queue()
 clients = []
 chat = []        # recent lines, so a reloaded window can show them
 latest = {}      # latest state and mic status
+activity = []    # what the parts of her body did recently
 lock = threading.Lock()
 last_seen = [time.time()]
 connected = threading.Event()
@@ -37,13 +40,19 @@ connected = threading.Event()
 def remember_and_send(message):
     with lock:
         kind = message["type"]
-        if kind in ("state", "mic", "confirm"):
+        if kind in ("state", "mic", "confirm", "settings", "anatomy", "stats"):
             latest[kind] = message
         elif kind == "confirm_done":
             latest.pop("confirm", None)
         elif kind in ("user", "reply_start", "sentence", "notice", "sources"):
             chat.append(message)
             del chat[:-60]
+        elif kind == "organ":
+            activity.append(message)
+            del activity[:-60]
+        if kind == "clear":
+            chat.clear()
+            activity.clear()
         for client in clients:
             client.put(message)
 
@@ -87,7 +96,7 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         mine = queue.Queue()
         with lock:
-            for message in [{"type": "hello", "name": config.AI_NAME}, *chat, *latest.values()]:
+            for message in [{"type": "hello", "name": config.AI_NAME}, *chat, *activity, *latest.values()]:
                 mine.put(message)
             clients.append(mine)
             connected.set()
@@ -124,6 +133,14 @@ class Handler(BaseHTTPRequestHandler):
             events.put(("answer", body.get("yes") is True))
         elif self.path == "/window" and body.get("mode") in ("mini", "full"):
             bus.emit("window", mode=body["mode"])
+        elif self.path == "/window" and type(body.get("resize")) is int:  # mouse wheel on the floating body
+            settings.update({"MINI_SIZE": config.MINI_SIZE + max(-200, min(200, body["resize"]))})
+            bus.emit("settings", fields=settings.public())
+        elif self.path == "/settings" and isinstance(body.get("values"), dict):
+            settings.update(body["values"])
+            bus.emit("settings", fields=settings.public())
+        elif self.path == "/memory" and body.get("what") in ("history", "all"):
+            events.put(("clear", body["what"]))
         elif self.path == "/mic":
             events.put(("mic", None))
         else:
@@ -194,6 +211,9 @@ def main():
             ctypes.windll.user32.MessageBoxW(0, message, config.AI_NAME, 0x40)
         return
     bus.listeners.append(remember_and_send)
+    settings.load()
+    bus.emit("settings", fields=settings.public())
+    bus.emit("anatomy", parts=anatomy.PARTS)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     url = f"http://127.0.0.1:{PORT}/?token={TOKEN}"
     threading.Thread(target=run_yui, daemon=True).start()

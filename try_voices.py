@@ -2,6 +2,7 @@
 import time
 
 import config
+import settings
 from voice import Voice
 
 CHOICES = ["en-IN-NeerjaExpressiveNeural", "en-IN-NeerjaNeural",
@@ -10,6 +11,7 @@ LINE = "Oh, nice! You finally got it working. So, what are we building next?"
 
 
 def main():
+    settings.load()
     voice = Voice()
     for number, name in enumerate(CHOICES, 1):
         config.NATURAL_VOICE, voice.offline_until = name, 0.0

@@ -10,6 +10,7 @@ import numpy as np
 import sounddevice as sd
 from kokoro_onnx import Kokoro
 
+import anatomy
 import bus
 import config
 
@@ -54,6 +55,7 @@ class Voice:
         self.playing = False         # True while sound is coming out
         self.offline_until = 0.0     # when the natural voice may be tried again
         self.lock = threading.Lock()
+        self.stream, self.stream_rate, self.last_sound = None, 0, 0.0
         self.texts, self.audio = queue.Queue(), queue.Queue()
         threading.Thread(target=self._prepare, daemon=True).start()
         threading.Thread(target=self._play, daemon=True).start()
@@ -144,6 +146,7 @@ class Voice:
                 self.spoken.append(text)
                 print(text, end=" ", flush=True)
                 bus.emit("sentence", text=text)
+                anatomy.note("speech", f'Saying: "{text}"')
                 if samples is not None:
                     self._output(ticket, samples, rate, number)
             except Exception as error:
@@ -158,9 +161,29 @@ class Voice:
             self.playing = False
             time.sleep(0.05)
 
+    def _open(self, rate):
+        """Keeps the speakers open between sentences, so first words aren't cut off."""
+        if self.stream is not None and rate == self.stream_rate and time.time() - self.last_sound < 20:
+            return self.stream
+        self._close()  # a fresh one also picks up newly plugged headphones
+        self.stream = sd.OutputStream(samplerate=rate, channels=1, dtype="float32")
+        self.stream.start()
+        self.stream_rate = rate
+        self.stream.write(np.zeros((rate // 4, 1), dtype=np.float32))  # lets headphones wake up
+        return self.stream
+
+    def _close(self):
+        if self.stream is not None:
+            try:
+                self.stream.close()
+            except Exception:
+                pass
+            self.stream = None
+
     def _output(self, ticket, samples, rate, number):
         block = rate // 20  # 50 ms pieces, so she can stop quickly
-        with sd.OutputStream(samplerate=rate, channels=1, dtype="float32") as stream:
+        try:
+            stream = self._open(rate)
             for start in range(0, len(samples), block):
                 self._wait_while_paused(ticket)
                 if ticket != self.ticket or number <= self.skip_before:
@@ -169,3 +192,7 @@ class Voice:
                 self.playing = True
                 bus.emit("level", value=float(np.sqrt(np.mean(piece ** 2))))  # moves her body
                 stream.write(piece.reshape(-1, 1))
+                self.last_sound = time.time()
+        except Exception:
+            self._close()
+            raise
