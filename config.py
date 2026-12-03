@@ -9,7 +9,7 @@ USER_TITLE = "Harshad"          # what Maya calls you: "Papa", your name, anythi
 # Brain (Ollama)
 MODEL = "qwen3.5:9b"         # if replies are slow, use "qwen3.5:4b"
 CONTEXT = 6144               # how much she can read at once. More needs more GPU memory
-MAX_STEPS = 4                # tool uses allowed for one answer
+MAX_STEPS = 6                # tool uses allowed for one answer
 
 # Long-term memory
 EMBED_MODEL = "nomic-embed-text"  # finds memories by meaning
@@ -28,6 +28,11 @@ MINI_SIZE = 300              # size of the floating body in pixels
 
 # Web
 AUTO_SEARCH = True           # searches first for news, leaders, prices, scores and similar
+
+# Her own browser (Playwright). Every click and typing asks you first
+BROWSER_CONTROL = True
+BROWSER_CHANNEL = "msedge"   # uses the Edge already on Windows. "" = Playwright's own Chromium
+BROWSER_HIDDEN = False       # True = no visible window
 
 # Ears
 USE_MIC = True
@@ -116,7 +121,9 @@ THINKING_RULES = """How to decide:
 - If a question rests on a mistake, gently correct it and answer what they meant.
 - When asked to do something, call the tool first, with no words before it. Then report briefly.
 - To open software use open_app. To see their screen or window use look_at_screen.
-  Open the app before typing into it. You can type and press keys, but you can't click yet.
+  Open the app before typing into it. You can type and press keys in the user's windows, but you can't click there.
+  For web pages you can use your own browser: browse_open, then browse_click and browse_fill with the
+  numbers on the page. The user is asked before each click.
 - You can't edit your own program. The user can ask you to clear history, clear memory,
   forget about something, or speak faster or slower. Other choices are under the Settings button.
 - Only say you did something when a tool confirms it. If it was refused, accept that.

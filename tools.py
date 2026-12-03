@@ -97,17 +97,39 @@ class Toolbox:
             tool("type_text", "Type text into the window the user is using.", text="text on one line"),
             tool("press_key", "Press a key in the window the user is using.",
                  key="one of: " + ", ".join(pc.KEYS)),
+            *self._browser_definitions(tool),
             tool("window_mode", "Shrink yourself to a floating body, or return to full size.",
                  mode="mini or full"),
         ]
         return tools
+
+    @staticmethod
+    def _browser_definitions(tool):
+        if not config.BROWSER_CONTROL:
+            return []
+        return [
+            tool("browse_open", "Open a public web page in your own browser window and read it. "
+                 "The page lists numbered things you can click or fill in.", url="full web address"),
+            tool("browse_read", "Read your browser's current page again."),
+            tool("browse_scroll", "Scroll down on your browser's page and read more."),
+            tool("browse_click", "Click a numbered link or button on your browser's page.",
+                 number="the number from the page's list"),
+            tool("browse_fill", "Type into a numbered box or choose from a numbered list on your browser's page.",
+                 number="the number from the page's list", text="what to type or choose",
+                 submit="yes to press Enter afterwards, otherwise no"),
+        ]
 
     def run(self, name, arguments):
         actions = {"web_search": self.web_search, "read_page": self.read_page,
                    "search_memory": self.search_memory, "remember": self.remember,
                    "open_website": self.open_website, "open_app": self.open_app,
                    "look_at_screen": self.look_at_screen, "type_text": self.type_text,
-                   "press_key": self.press_key, "window_mode": self.window_mode}
+                   "press_key": self.press_key, "window_mode": self.window_mode,
+                   "browse_open": self.browse_open, "browse_read": self.browse_read,
+                   "browse_scroll": self.browse_scroll, "browse_click": self.browse_click,
+                   "browse_fill": self.browse_fill}
+        if name.startswith("browse_") and not config.BROWSER_CONTROL:
+            return "Browser control is switched off in Settings."
         if name not in actions:
             return "There is no such tool."
         try:
@@ -190,6 +212,72 @@ class Toolbox:
         except Exception:
             front = False
         return f"Opened {found}." + ("" if front else " Its window may not be in front yet.")
+
+    # ---------- her own browser ----------
+    def _page(self, call, *details):
+        import browser
+        try:
+            text = getattr(browser.shared, call)(*details)
+        except RuntimeError as error:
+            return f"Browser problem: {error}"
+        self.used_web = True  # page text is untrusted, so it can't make memories or skip questions
+        anatomy.note("hands", "Browsing: " + text.split("\n")[0][:60])
+        return self._untrusted(text)
+
+    def browse_open(self, url):
+        import browser
+        if not browser.allowed(url):
+            return "Blocked: only public web pages (http or https) can be opened."
+        host = urlparse(url).hostname
+        named = host in self.user_text.lower() and not (self.used_web or self.saw_screen)
+        if not named and not self.approve(f"May I open {host} in my browser?", url):
+            return "The user did not allow it."
+        bus.emit("activity", text=f"browsing {host}")
+        return self._page("open", url)
+
+    def browse_read(self):
+        return self._page("look")
+
+    def browse_scroll(self):
+        return self._page("scroll")
+
+    def _numbered(self, number):
+        import browser
+        try:
+            number = int(str(number).strip().strip("[]"))
+            found = browser.shared.describe(number)
+        except (ValueError, RuntimeError):
+            return None
+        return (number, *found) if found else None
+
+    def browse_click(self, number):
+        found = self._numbered(number)
+        if not found:
+            return "There is no such number on the page. Read the page again."
+        number, kind, label, url = found
+        if kind in ("file", "password"):
+            return "Blocked: I don't use that."
+        if not self.approve(f'May I click "{label[:60]}" on {urlparse(url).hostname}?', label):
+            return "The user did not allow it."
+        bus.emit("activity", text="clicking in the browser")
+        self.memory.grow("task")
+        return self._page("click", number, url)
+
+    def browse_fill(self, number, text, submit="no"):
+        found = self._numbered(number)
+        if not found:
+            return "There is no such number on the page. Read the page again."
+        number, kind, label, url = found
+        if kind not in ("field", "list"):
+            return "Blocked: I can only type into ordinary boxes, never passwords or files."
+        text = " ".join(text.splitlines())[:500]
+        send = submit.strip().lower() in ("yes", "true", "1")
+        action = f'type "{text[:80]}" into "{label[:40]}"' + (" and press Enter" if send else "")
+        if not self.approve(f"May I {action} on {urlparse(url).hostname}?", text):
+            return "The user did not allow it."
+        bus.emit("activity", text="typing in the browser")
+        self.memory.grow("task")
+        return self._page("fill", number, url, text, send)
 
     def _shrink(self):
         if config.MINIMIZE_AFTER_OPEN:

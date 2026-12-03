@@ -24,7 +24,7 @@ PARTS = [
          "Your corrections become lessons, and old chats are compressed into summaries.", "learning.py"),
     part("search", "Web search", "Looks up current information.",
          "Sends a search to Ollama's web service, then reads the results as information only.", "tools.py"),
-    part("hands", "Hands", "Opens apps, types and presses keys.",
+    part("hands", "Hands", "Opens apps, types and presses keys, and uses her own browser.",
          "Finds the app in your Start menu or shortcuts, brings its window forward and sends the keys.",
          "commands.py, pc.py"),
     part("eyes", "Eyes", "Looks at your screen when you ask.",
@@ -62,7 +62,7 @@ def report(memory, ears, voice, apps, lessons_waiting):
         "search": [["Search key", "set" if _has_key() else "missing"],
                    ["Searches by herself", "yes" if config.AUTO_SEARCH else "no"]],
         "hands": [["Apps found", apps], ["Float after opening", "yes" if config.MINIMIZE_AFTER_OPEN else "no"],
-                  ["Can click", "not yet"]],
+                  ["Browser", "on (asks before clicking)" if config.BROWSER_CONTROL else "off"]],
         "eyes": [["Picture size", "up to 1280 x 800"], ["Saved to disk", "never"]],
     }
     return {"nerves": m["nerves"], "parts": parts}

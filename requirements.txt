@@ -7,3 +7,4 @@ edge-tts>=7.2
 sherpa-onnx
 PySide6
 pillow
+playwright

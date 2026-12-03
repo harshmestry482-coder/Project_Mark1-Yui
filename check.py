@@ -46,8 +46,15 @@ def vision():
         print(answer["message"]["content"])
 
 
+def browser_test():
+    import browser
+    print(browser.shared.open("https://example.com")[:300])
+    browser.shared.close()
+
+
 if __name__ == "__main__":
     settings.load()
     step("Apps", apps)
     step("Screen picture", screen)
     step("Screen vision", vision)
+    step("Her browser", browser_test)

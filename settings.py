@@ -64,6 +64,7 @@ FIELDS = [
     choice("MODEL", "Brain", "Model", [["qwen3.5:9b", "Smarter (qwen3.5:9b)"], ["qwen3.5:4b", "Faster (qwen3.5:4b)"]],
            "A model must be downloaded first: python setup_yui.py"),
     switch("AUTO_SEARCH", "Brain", "Search the web by herself for current facts"),
+    switch("BROWSER_CONTROL", "Brain", "Let her use her own browser window (asks before clicking)"),
     number("BODY_HUE", "Look", "Body colour", 0, 360, 5),
     switch("SHOW_CHAT", "Look", "Show chat text"),
     switch("SHOW_PARTS", "Look", "Show names of her body parts"),
